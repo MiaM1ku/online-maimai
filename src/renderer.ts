@@ -47,7 +47,12 @@ interface CachedSlidePath {
   wifiRightEndY: number;
 }
 
-// Exact official WiFi bar geometry (`wifi_0..10.png` dimensions + offset + scale delta)
+// Exact official SDGB_160 WiFi bar positions along the center lane (`SlideFan` prefab `Fan1L..Fan11L`)
+const WIFI_BAR_U: ReadonlyArray<number> = [
+  0.0531, 0.1313, 0.2016, 0.2734, 0.3469, 0.4359, 0.5266, 0.6156, 0.7047, 0.7891, 0.8891,
+];
+
+// Exact official WiFi bar sprite dimensions (`wifi_0..10.png`) + scale delta
 // normalized to `innerCirleBase = 44.45` (matching official maimai DX / web-mai-chart-x).
 const WIFI_BAR_SPECS: ReadonlyArray<[number, number, number, number]> = [
   [111, 68, -3.0, 0.0],
@@ -78,11 +83,10 @@ function buildWifiBars(
   const rot = Math.atan2(dy, dx);
   const rad = rot + WIFI_ANGLE_OFFSET;
   const bars: WifiBarSample[] = [];
-  // Place 11 expanding WiFi bars along the start->end span (from u ~ 0.14 to 0.94)
+  // Exact official SDGB_160 11-bar WiFi spacing along the start->end span
   for (let idx = 0; idx <= 10; idx++) {
-    const [w, h, distOffUnits, scaleDelta] = WIFI_BAR_SPECS[idx];
-    const baseU = (idx + 1) / 11.4;
-    const u = Math.max(0.05, Math.min(0.97, baseU + (distOffUnits / WIFI_INNER_BASE) * 0.42));
+    const [w, h, _distOffUnits, scaleDelta] = WIFI_BAR_SPECS[idx];
+    const u = WIFI_BAR_U[idx];
     const sf = (0.096 + scaleDelta) / WIFI_INNER_BASE;
     bars.push({
       index: idx,
@@ -144,74 +148,115 @@ function traceCurvedButtonPath(
   ctx.closePath();
 }
 
+// Exact official SDGB_160 `MouseTouchPanel` base ITO sensor polygons (normalized to R = 480 px = 1.0)
+const BASE_POLY_A1: ReadonlyArray<readonly [number, number]> = [
+  [0.1710, -1.1053],
+  [0.3488, -1.0610],
+  [0.5028, -0.9972],
+  [0.6598, -0.9028],
+  [0.4251, -0.5919],
+  [0.3288, -0.5935],
+  [0.1863, -0.6525],
+  [0.1171, -0.7195],
+];
+
+const BASE_POLY_B1: ReadonlyArray<readonly [number, number]> = [
+  [0.1272, -0.5794],
+  [0.3197, -0.4997],
+  [0.3195, -0.3441],
+  [0.2672, -0.2914],
+  [0.1206, -0.2912],
+  [0.0170, -0.3950],
+  [0.0173, -0.4693],
+];
+
+const BASE_POLY_C: ReadonlyArray<readonly [number, number]> = [
+  [-0.0886, -0.2100],
+  [0.0886, -0.2100],
+  [0.2115, -0.0871],
+  [0.2115, 0.0879],
+  [0.0886, 0.2108],
+  [-0.0886, 0.2108],
+  [-0.2115, 0.0879],
+  [-0.2115, -0.0871],
+];
+
+const BASE_POLY_D1: ReadonlyArray<readonly [number, number]> = [
+  [-0.1375, -1.1106],
+  [0.0, -1.1189],
+  [0.1375, -1.1106],
+  [0.0875, -0.7522],
+  [0.0, -0.8293],
+  [-0.0875, -0.7522],
+];
+
+const BASE_POLY_E1: ReadonlyArray<readonly [number, number]> = [
+  [0.0, -0.7931],
+  [0.1473, -0.6458],
+  [0.0, -0.4985],
+  [-0.1473, -0.6458],
+];
+
+function makeRotatedPolyPath(
+  cx: number,
+  cy: number,
+  R: number,
+  verts: ReadonlyArray<readonly [number, number]>,
+  rotRad: number
+): Path2D {
+  const cos = Math.cos(rotRad);
+  const sin = Math.sin(rotRad);
+  const p = new Path2D();
+  for (let i = 0; i < verts.length; i++) {
+    const vx = verts[i][0];
+    const vy = verts[i][1];
+    const rx = vx * cos - vy * sin;
+    const ry = vx * sin + vy * cos;
+    const x = cx + rx * R;
+    const y = cy + ry * R;
+    if (i === 0) p.moveTo(x, y);
+    else p.lineTo(x, y);
+  }
+  p.closePath();
+  return p;
+}
+
 function buildSensorPolygons(cx: number, cy: number, R: number): SensorPoly[] {
   const polys: SensorPoly[] = [];
 
-  // 16: Center octagon C
-  {
-    const p = new Path2D();
-    const rC = R * 0.27;
-    for (let i = 0; i < 8; i++) {
-      const a = -Math.PI / 2 + i * (Math.PI / 4) + Math.PI / 8;
-      const x = cx + Math.cos(a) * rC;
-      const y = cy + Math.sin(a) * rC;
-      if (i === 0) p.moveTo(x, y);
-      else p.lineTo(x, y);
-    }
-    p.closePath();
-    polys.push({ index: 16, path: p });
+  // 16: Exact SDGB_160 C (C1 ∪ C2) octagon
+  polys.push({ index: 16, path: makeRotatedPolyPath(cx, cy, R, BASE_POLY_C, 0) });
+
+  // 0..7: A1..A8
+  for (let i = 0; i < 8; i++) {
+    polys.push({
+      index: i,
+      path: makeRotatedPolyPath(cx, cy, R, BASE_POLY_A1, i * (Math.PI / 4)),
+    });
   }
 
-  // 0..7: A1..A8 (outer ring sectors aligned with buttons 1..8)
+  // 8..15: B1..B8
   for (let i = 0; i < 8; i++) {
-    const a = BUTTON_ANGLES[i];
-    const da = 0.255;
-    const p = new Path2D();
-    p.arc(cx, cy, R * 1.07, a - da, a + da);
-    p.arc(cx, cy, R * 0.68, a + da * 0.78, a - da * 0.78, true);
-    p.closePath();
-    polys.push({ index: i, path: p });
+    polys.push({
+      index: 8 + i,
+      path: makeRotatedPolyPath(cx, cy, R, BASE_POLY_B1, i * (Math.PI / 4)),
+    });
   }
 
-  // 8..15: B1..B8 (inner ring sectors aligned with buttons 1..8)
+  // 17..24: D1..D8
   for (let i = 0; i < 8; i++) {
-    const a = BUTTON_ANGLES[i];
-    const da = 0.34;
-    const p = new Path2D();
-    p.arc(cx, cy, R * 0.61, a - da, a + da);
-    p.arc(cx, cy, R * 0.28, a + da * 0.9, a - da * 0.9, true);
-    p.closePath();
-    polys.push({ index: 8 + i, path: p });
+    polys.push({
+      index: 17 + i,
+      path: makeRotatedPolyPath(cx, cy, R, BASE_POLY_D1, i * (Math.PI / 4)),
+    });
   }
 
-  // 17..24: D1..D8 (outer ring wedges between buttons, D1 at 12 o'clock)
+  // 25..32: E1..E8
   for (let i = 0; i < 8; i++) {
-    const a = -Math.PI / 2 + i * (Math.PI / 4);
-    const da = 0.125;
-    const p = new Path2D();
-    p.arc(cx, cy, R * 1.07, a - da, a + da);
-    p.arc(cx, cy, R * 0.74, a + da * 0.55, a - da * 0.55, true);
-    p.closePath();
-    polys.push({ index: 17 + i, path: p });
-  }
-
-  // 25..32: E1..E8 (mid ring diamonds between buttons, E1 at 12 o'clock)
-  for (let i = 0; i < 8; i++) {
-    const a = -Math.PI / 2 + i * (Math.PI / 4);
-    const cos = Math.cos(a);
-    const sin = Math.sin(a);
-    const px = -sin;
-    const py = cos;
-    const rMid = R * 0.62;
-    const rLen = R * 0.115;
-    const rWid = R * 0.085;
-    const p = new Path2D();
-    p.moveTo(cx + cos * (rMid + rLen), cy + sin * (rMid + rLen));
-    p.lineTo(cx + cos * rMid + px * rWid, cy + sin * rMid + py * rWid);
-    p.lineTo(cx + cos * (rMid - rLen), cy + sin * (rMid - rLen));
-    p.lineTo(cx + cos * rMid - px * rWid, cy + sin * rMid - py * rWid);
-    p.closePath();
-    polys.push({ index: 25 + i, path: p });
+    polys.push({
+      index: 25 + i,
+      path: makeRotatedPolyPath(cx, cy, R, BASE_POLY_E1, i * (Math.PI / 4)),
+    });
   }
 
   return polys;
@@ -232,7 +277,7 @@ function buildChevrons(flatPts: number[], spacingNorm: number): ChevronSample[] 
   }
   if (total < 1e-4) return [];
 
-  const count = Math.max(4, Math.min(28, Math.round(total / spacingNorm)));
+  const count = Math.max(4, Math.min(56, Math.round(total / spacingNorm)));
   const out: ChevronSample[] = [];
   let segIdx = 0;
 
@@ -363,7 +408,8 @@ export class MaiRenderer {
 
       this.slideCache.set(p.id, {
         isWifi: Boolean(p.is_wifi),
-        main: p.is_wifi ? [] : buildChevrons(p.points, 0.145),
+        // Official SDGB_160 chevron spacing: DivSize = 47.112 / 480 = 0.09815 R
+        main: p.is_wifi ? [] : buildChevrons(p.points, 0.09815),
         wifiBars: p.is_wifi ? buildWifiBars(sx, sy, cx, cy) : [],
         wifiStartX: sx,
         wifiStartY: sy,
@@ -1259,7 +1305,7 @@ export class MaiRenderer {
           ctx.save();
           ctx.globalAlpha = Math.min(1, baseAlpha + 0.15);
           ctx.translate(sx, sy);
-          ctx.rotate(note.star_angle + u * 8);
+          ctx.rotate(note.star_angle);
           if (starImg) {
             ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
           } else {
@@ -1309,7 +1355,7 @@ export class MaiRenderer {
       ctx.save();
       ctx.globalAlpha = Math.min(1, baseAlpha + 0.15);
       ctx.translate(sx, sy);
-      ctx.rotate(note.star_angle + note.slide_star_u * 8);
+      ctx.rotate(note.star_angle);
       if (starImg) {
         ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
       } else {
@@ -1379,7 +1425,11 @@ export class MaiRenderer {
     const borderSize = R * 0.40 * noteScale;
     const petalW = R * 0.175 * noteScale;
     const petalH = petalW * (82 / 112);
-    const spread = (1.0 - p) * R * 0.165 * noteScale + petalH * 0.58;
+    // Official SDGB_160 TouchDispParam = 0.25: 25% fade-in at outer spread, 75% petal closing
+    // down to exact closed offsets (34/480 = 0.0708 R for Touch, 30/480 = 0.0625 R for TouchHold)
+    const closeP = Math.max(0, Math.min(1, (p - 0.25) / 0.75));
+    const closedOffset = (isHold ? 0.0625 : 0.0708) * R * noteScale + petalH * 0.36;
+    const spread = (1.0 - closeP) * R * 0.165 * noteScale + closedOffset;
 
     ctx.save();
     ctx.translate(px, py);

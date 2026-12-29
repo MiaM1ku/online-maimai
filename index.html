@@ -17,11 +17,13 @@
     <!-- Official maimai DX-Style Opening Splash / Attract Screen -->
     <div id="dxSplashScreen" class="dx-splash-screen" role="button" tabindex="0" aria-label="点击开始进入 MaiTouch DX">
       <div class="dx-splash-rays" aria-hidden="true"></div>
+      <div class="dx-splash-iris" aria-hidden="true"></div>
       <div class="dx-splash-particles" aria-hidden="true">
         <span></span><span></span><span></span><span></span><span></span><span></span>
       </div>
       <div class="dx-splash-center">
         <div class="dx-splash-ring-wrap">
+          <div class="dx-splash-shockwave" aria-hidden="true"></div>
           <svg class="dx-splash-ring-svg" viewBox="0 0 240 240" aria-hidden="true">
             <defs>
               <linearGradient id="splashPrism" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -32,7 +34,7 @@
             </defs>
             <circle cx="120" cy="120" r="106" fill="none" stroke="url(#splashPrism)" stroke-width="10" stroke-dasharray="60 18" />
             <circle cx="120" cy="120" r="88" fill="none" stroke="rgba(14,165,233,0.28)" stroke-width="2.5" stroke-dasharray="8 10" />
-            <g fill="#0ea5e9">
+            <g class="dx-splash-ring-nodes" fill="#0ea5e9">
               <circle cx="160" cy="23" r="5" /><circle cx="217" cy="80" r="5" />
               <circle cx="217" cy="160" r="5" /><circle cx="160" cy="217" r="5" />
               <circle cx="80" cy="217" r="5" /><circle cx="23" cy="160" r="5" />
@@ -51,18 +53,21 @@
       <div id="dxSplashFooter" class="dx-site-footer dx-splash-footer hidden"></div>
     </div>
 
-    <!-- Official maimai DX-Style Track Loading / Prism Shutter Overlay -->
+    <!-- Official maimai DX-Style Track Start / FadeProcess Prism Shutter Overlay -->
     <div id="dxTrackLoader" class="dx-track-loader hidden" aria-live="polite">
-      <div class="dx-shutter dx-shutter-left"></div>
-      <div class="dx-shutter dx-shutter-right"></div>
+      <div class="dx-shutter dx-shutter-left" aria-hidden="true"></div>
+      <div class="dx-shutter dx-shutter-right" aria-hidden="true"></div>
+      <div class="dx-shutter-iris-ring" aria-hidden="true"></div>
       <div class="dx-loader-card">
-        <div class="dx-loader-track-row">
+        <div id="loaderBannerRibbon" class="dx-loader-track-row">
           <span id="loaderTrackNum" class="dx-loader-track-badge">TRACK 01</span>
           <span id="loaderChartType" class="dx-type-pill type-dx">DX</span>
           <span id="loaderDiffPill" class="dx-lv-corner">MASTER 13+</span>
+          <span id="loaderAutoBadge" class="dx-loader-auto-pill hidden">AUTO</span>
         </div>
         <div class="dx-loader-ring-box">
-          <div class="dx-loader-spinner"></div>
+          <div class="dx-loader-flare" aria-hidden="true"></div>
+          <div class="dx-loader-spinner" aria-hidden="true"></div>
           <img id="loaderJacket" class="dx-loader-jacket" src="./icon.svg" alt="" />
         </div>
         <div id="loaderTitle" class="dx-loader-title">Loading...</div>
@@ -122,8 +127,9 @@
       <!-- Dynamic Sub-Folder Tabs (Genres / 23 Levels / 21 Versions / Ranks / Local) -->
       <nav id="dxGenreStrip" class="dx-genre-strip" aria-label="官机文件夹"></nav>
 
-      <!-- Main Carousel Stage (Swipe / Wheel / Arrow Keys) -->
+      <!-- Main Carousel Stage (Curved 3D DaisyChainList · Swipe / Drag / Wheel / Keys) -->
       <div id="dxCarouselWrap" class="dx-carousel-wrap">
+        <div class="dx-carousel-arc-guide" aria-hidden="true"></div>
         <button id="dxPrevBtn" class="dx-nav-arrow dx-nav-left" type="button" aria-label="上一首">◀</button>
         <div id="dxCarouselStage" class="dx-carousel-stage"></div>
         <button id="dxNextBtn" class="dx-nav-arrow dx-nav-right" type="button" aria-label="下一首">▶</button>
@@ -211,6 +217,24 @@
       </div>
 
       <canvas id="gameCanvas" class="game-canvas"></canvas>
+
+      <!-- Official SDGB_160 Ready / Go Non-Blocking Intro Overlay -->
+      <div id="dxReadyGoOverlay" class="dx-ready-go-overlay hidden" aria-hidden="true">
+        <div class="dx-ready-ring"></div>
+        <div class="dx-ready-word dx-word-ready">READY</div>
+        <div class="dx-ready-word dx-word-go">GO!</div>
+      </div>
+
+      <!-- Official SDGB_160 Track End (CLEAR / FULL COMBO / ALL PERFECT) Celebration Overlay -->
+      <div id="dxTrackEndOverlay" class="dx-track-end-overlay hidden" aria-live="polite">
+        <div class="dx-track-end-backdrop"></div>
+        <div class="dx-track-end-ring"></div>
+        <div class="dx-track-end-ribbon">
+          <span id="dxTrackEndSub" class="dx-track-end-sub">TRACK COMPLETE</span>
+          <span id="dxTrackEndTitle" class="dx-track-end-title">TRACK CLEAR</span>
+        </div>
+        <div class="dx-track-end-skip">TAP TO SKIP · 点击跳过</div>
+      </div>
 
       <!-- Floating controls when HUD is collapsed in immersive mode -->
       <div id="immersiveDock" class="immersive-dock hidden">
@@ -473,10 +497,13 @@
 
     <!-- Modal: Official maimai DX Result Screen -->
     <div id="modalResult" class="modal-backdrop hidden">
-      <div class="modal-card modal-wide">
+      <div class="modal-card modal-wide dx-result-modal">
         <div class="modal-header">
           <h2>演奏结算 · maimai DX Score</h2>
-          <button class="btn-close" data-close="modalResult" type="button">✕</button>
+          <div class="dx-result-header-right">
+            <span id="dxResultSkipHint" class="dx-result-skip-hint hidden">点击跳过动画</span>
+            <button class="btn-close" data-close="modalResult" type="button">✕</button>
+          </div>
         </div>
         <div id="resultContent" class="result-body"></div>
         <div class="result-actions">

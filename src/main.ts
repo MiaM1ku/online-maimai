@@ -4,6 +4,7 @@ import { MaiAudioEngine } from './audio';
 import { MaiRenderer } from './renderer';
 import { MaiInputManager } from './input';
 import { MaiSongSelectView } from './songSelect';
+import { ArcadeTransitions } from './arcadeTransitions';
 import { trackEvent } from './analytics';
 import { resolveMediaRoute } from './geoRoute';
 import { BUILTIN_SONGS } from './builtinCharts';
@@ -49,6 +50,7 @@ class MaiTouchApp {
   private renderer!: MaiRenderer;
   private input!: MaiInputManager;
   private songSelect!: MaiSongSelectView;
+  private transitions = new ArcadeTransitions();
   private settings: PlayerSettings = loadSettings();
 
   private songs: LibrarySong[] = [];
@@ -159,12 +161,10 @@ class MaiTouchApp {
         this.splashDismissed = true;
         this.audio.ensureContext();
         this.audio.playUiDecide();
-        splashEl.classList.add('exiting');
-        window.setTimeout(() => {
-          splashEl.classList.add('hidden');
+        void this.transitions.playSplashExit(splashEl).then(() => {
           // Trigger chorus preview now that audio is unlocked!
           this.songSelect.show(this.currentSong?.id, this.currentDiffSlot);
-        }, 420);
+        });
       };
       splashEl.addEventListener('click', dismissSplash);
       splashEl.addEventListener('keydown', (e) => {
@@ -206,43 +206,34 @@ class MaiTouchApp {
 
   private async launchSongWithArcadeLoader(song: LibrarySong, slot: number): Promise<void> {
     this.trackCount += 1;
-    const loader = byId('dxTrackLoader');
-    const bar = byId('loaderProgressBar');
-    const status = byId('loaderStatusText');
     const lvEntry = song.levels.find((l) => l.slot === slot) ?? song.levels[0];
+    const cType: 'DX' | 'STD' | 'UTAGE' | 'LAB' =
+      song.chartType || (song.source === 'builtin' ? 'LAB' : 'DX');
 
-    byId('loaderTrackNum').textContent = `TRACK ${String(this.trackCount).padStart(2, '0')}`;
-    const cType = song.chartType || (song.source === 'builtin' ? 'LAB' : 'DX');
-    const typeEl = byId('loaderChartType');
-    typeEl.textContent = cType === 'STD' ? 'スタンダード' : cType === 'UTAGE' ? '宴' : cType;
-    typeEl.className = `dx-type-pill type-${cType.toLowerCase()}`;
-
-    const diffEl = byId('loaderDiffPill');
-    diffEl.textContent = lvEntry ? `${lvEntry.name} ${lvEntry.level}` : 'MASTER';
-    byId<HTMLImageElement>('loaderJacket').src = song.remoteBgUrl || './icon.svg';
-    byId('loaderTitle').textContent = song.title;
-    byId('loaderArtist').textContent = song.artist;
-    byId('loaderMeta').textContent = `BPM ${Math.round(song.bpm)}${lvEntry?.designer && lvEntry.designer !== '-' ? ` · 譜面制作: ${lvEntry.designer}` : ''}`;
-
-    bar.style.width = '18%';
-    status.textContent = 'LOADING CHART DATA...';
-    loader.classList.remove('hidden', 'opening');
+    await this.transitions.showTrackStart({
+      trackNumber: this.trackCount,
+      title: song.title,
+      artist: song.artist,
+      bpm: song.bpm,
+      designer: lvEntry?.designer,
+      version: song.version,
+      chartType: cType,
+      difficultyName: lvEntry?.name || 'MASTER',
+      difficultySlot: lvEntry?.slot ?? slot,
+      level: lvEntry?.level || '?',
+      jacketUrl: song.remoteBgUrl || './icon.svg',
+      autoPlay: this.settings.auto_play,
+    });
 
     // Switch underlying view to Play Stage behind the closed prism shutters
     this.enterPlayScreen();
-    await new Promise((r) => window.setTimeout(r, 120));
 
     try {
-      bar.style.width = '58%';
-      status.textContent = 'DECODING AUDIO & BGA...';
+      this.transitions.updateTrackProgress(58, 'DECODING AUDIO & BGA...');
       await this.loadSong(song, slot);
 
-      bar.style.width = '100%';
-      status.textContent = 'TRACK START!';
-      this.audio.playTrackStart();
-      await new Promise((r) => window.setTimeout(r, 420));
+      await this.transitions.finishTrackStart(() => this.audio.playTrackStart());
 
-      loader.classList.add('opening');
       trackEvent('song_start', {
         song_id: song.id,
         title: song.title,
@@ -251,20 +242,17 @@ class MaiTouchApp {
         auto_play: this.settings.auto_play,
         has_bga: Boolean(song.remoteVideoUrl || song.videoBlob),
       });
-      this.startPlayback();
-      window.setTimeout(() => {
-        loader.classList.add('hidden');
-        loader.classList.remove('opening');
-      }, 420);
+      this.startPlayback(true);
     } catch (err) {
-      loader.classList.add('hidden');
-      loader.classList.remove('opening');
+      this.transitions.cancelTrackStart();
       alert(err instanceof Error ? err.message : String(err));
       this.enterSongSelect();
     }
   }
 
   private enterSongSelect(focusSongId?: string): void {
+    this.transitions.cancelPlayOverlays();
+    this.transitions.cancelResultReveal();
     this.pausePlayback();
     byId('playScreen').classList.add('hidden');
     this.songSelect.show(focusSongId ?? this.currentSong?.id, this.currentDiffSlot);
@@ -635,7 +623,7 @@ class MaiTouchApp {
     }
   }
 
-  private startPlayback(): void {
+  private startPlayback(showReadyGo = false): void {
     this.audio.ensureContext();
     void this.requestWakeLock();
     const cur = this.audio.getCurrentTime();
@@ -649,9 +637,13 @@ class MaiTouchApp {
     this.updateOverlay(false);
     byId('btnPlayPause').textContent = '⏸ 暂停';
     byId('btnImmPause').textContent = '⏸';
+    if (showReadyGo || cur < 0.05) {
+      void this.transitions.playReadyGo();
+    }
   }
 
   private pausePlayback(): void {
+    this.transitions.cancelReadyGo();
     this.audio.pause();
     this.syncBgaVideo(this.audio.getCurrentTime(), false, true);
     byId('btnPlayPause').textContent = '▶ 播放';
@@ -660,6 +652,8 @@ class MaiTouchApp {
   }
 
   private restartPlayback(): void {
+    this.transitions.cancelPlayOverlays();
+    this.transitions.cancelResultReveal();
     this.resultShownForRun = false;
     const startAt = this.loopA ?? 0;
     this.engine.seek(startAt);
@@ -669,6 +663,9 @@ class MaiTouchApp {
     byId('btnPlayPause').textContent = '⏸ 暂停';
     byId('btnImmPause').textContent = '⏸';
     void this.requestWakeLock();
+    if (startAt < 0.05) {
+      void this.transitions.playReadyGo();
+    }
   }
 
   private updateOverlay(show: boolean, label?: string): void {
@@ -777,7 +774,10 @@ class MaiTouchApp {
         this.resultShownForRun = true;
         this.audio.pause();
         byId('btnPlayPause').textContent = '▶ 播放';
-        this.showResultModal();
+        byId('btnImmPause').textContent = '▶';
+        void this.transitions.playTrackEndBanner(snap.score).then(() => {
+          if (this.resultShownForRun) this.showResultModal();
+        });
       }
     }
 
@@ -845,98 +845,17 @@ class MaiTouchApp {
       auto_play: this.settings.auto_play,
     });
 
-    const rowHtml = (name: string, c: { critical: number; perfect: number; great: number; good: number; miss: number }) => `
-      <tr>
-        <td style="text-align:left;font-weight:700">${name}</td>
-        <td class="col-cp">${c.critical}</td>
-        <td class="col-p">${c.perfect}</td>
-        <td class="col-gr">${c.great}</td>
-        <td class="col-gd">${c.good}</td>
-        <td class="col-ms">${c.miss}</td>
-      </tr>
-    `;
-
-    byId('resultContent').innerHTML = `
-      <div class="result-hero">
-        <div>
-          <div style="font-size:13px;color:#94a3b8">${this.chartInfo?.title ?? ''} · ${this.chartInfo?.difficulty_name ?? ''} ${this.chartInfo?.level ?? ''}</div>
-          <div id="resultAchNum" class="result-ach">0.0000%</div>
-          <div style="font-size:12px;color:#94a3b8;margin-top:2px">
-            基础分 ${sc.base_pct.toFixed(4)}% + 绝赞奖励 ${sc.break_bonus_pct.toFixed(4)}%
-          </div>
-          <div class="result-badges">
-            ${sc.clear_lamp !== 'NONE' ? `<span class="lamp-badge">${sc.clear_lamp}</span>` : ''}
-            ${this.settings.auto_play ? `<span class="lamp-badge">AUTOPLAY</span>` : ''}
-            ${isNewRecord ? `<span class="new-record-badge">NEW RECORD!</span>` : ''}
-          </div>
-        </div>
-        <div id="resultRankBadge" class="result-rank" style="opacity:0">${sc.rank}</div>
-      </div>
-
-      <div class="result-stats-grid">
-        <div class="stat-card">
-          <div class="stat-k">DX SCORE ${'✦'.repeat(sc.dx_stars)}</div>
-          <div class="stat-v">${sc.dx_score} / ${sc.max_dx_score}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-k">MAX COMBO</div>
-          <div class="stat-v">${sc.max_combo} / ${sc.total_notes}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-k">FAST / LATE</div>
-          <div class="stat-v"><span style="color:#38bdf8">${sc.fast_count}</span> / <span style="color:#fb7185">${sc.late_count}</span></div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-k">CLASSIC 原始分</div>
-          <div class="stat-v">${sc.classic_score.toLocaleString()}</div>
-        </div>
-      </div>
-
-      <table class="judge-table">
-        <thead>
-          <tr>
-            <th style="text-align:left">音符类型</th>
-            <th class="col-cp">CRITICAL</th>
-            <th class="col-p">PERFECT</th>
-            <th class="col-gr">GREAT</th>
-            <th class="col-gd">GOOD</th>
-            <th class="col-ms">MISS</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowHtml('TAP', sc.tap)}
-          ${rowHtml('HOLD', sc.hold)}
-          ${rowHtml('SLIDE', sc.slide)}
-          ${rowHtml('TOUCH', sc.touch)}
-          ${rowHtml('BREAK', sc.brk)}
-          ${rowHtml('TOTAL', sc.total)}
-        </tbody>
-      </table>
-    `;
-
-    byId('modalResult').classList.remove('hidden');
-
-    // Arcade Result Fanfare + Achievement count-up + Rank Slam animation!
-    this.audio.playResultFanfare(
-      sc.achievement >= 97.0,
-      sc.clear_lamp === 'AP' || sc.clear_lamp === 'AP+'
-    );
-    const achEl = document.getElementById('resultAchNum');
-    const rankEl = document.getElementById('resultRankBadge');
-    const targetAch = sc.achievement;
-    const startMs = performance.now();
-    const animDur = 780;
-    const tickAch = (now: number) => {
-      const p = Math.min(1, (now - startMs) / animDur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      if (achEl) achEl.textContent = `${(targetAch * eased).toFixed(4)}%`;
-      if (p < 1) {
-        requestAnimationFrame(tickAch);
-      } else if (rankEl) {
-        rankEl.classList.add('rank-slam');
-      }
-    };
-    requestAnimationFrame(tickAch);
+    this.transitions.showStagedResult(byId('modalResult'), byId('resultContent'), {
+      score: sc,
+      chartInfo: this.chartInfo,
+      jacketUrl: this.bgObjectUrl || this.currentSong?.remoteBgUrl || './icon.svg',
+      chartType: this.currentSong?.chartType || (this.currentSong?.source === 'builtin' ? 'LAB' : 'DX'),
+      difficultySlot: this.currentDiffSlot,
+      autoPlay: this.settings.auto_play,
+      isNewRecord,
+      onUiTick: () => this.audio.playUiTick(),
+      onResultFanfare: (hi, ap) => this.audio.playResultFanfare(hi, ap),
+    });
   }
 
   private renderSongList(): void {
@@ -1222,19 +1141,23 @@ class MaiTouchApp {
     document.querySelectorAll<HTMLButtonElement>('.btn-close').forEach((btn) => {
       btn.onclick = () => {
         const target = btn.dataset.close;
+        if (target === 'modalResult') this.transitions.cancelResultReveal();
         if (target) byId(target).classList.add('hidden');
       };
     });
 
     // Result modal buttons
     byId('btnResRetry').onclick = () => {
+      this.transitions.cancelResultReveal();
       byId('modalResult').classList.add('hidden');
       this.restartPlayback();
     };
     byId('btnResClose').onclick = () => {
+      this.transitions.cancelResultReveal();
       byId('modalResult').classList.add('hidden');
     };
     byId('btnResLibrary').onclick = () => {
+      this.transitions.cancelResultReveal();
       byId('modalResult').classList.add('hidden');
       this.enterSongSelect();
     };

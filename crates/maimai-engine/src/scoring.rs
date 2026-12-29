@@ -120,18 +120,41 @@ pub const TAP_GM_WINDOW: f64 = 5.0 * FRAME_SEC; // 83.33 ms
 pub const TAP_GL_WINDOW: f64 = 6.0 * FRAME_SEC; // 100.00 ms
 pub const TAP_GOOD_WINDOW: f64 = 9.0 * FRAME_SEC; // 150.00 ms
 
-pub const TOUCH_CP_WINDOW: f64 = 3.0 * FRAME_SEC; // 50.00 ms
-pub const TOUCH_P_WINDOW: f64 = 5.0 * FRAME_SEC; // 83.33 ms
-pub const TOUCH_GREAT_WINDOW: f64 = 7.5 * FRAME_SEC; // 125.00 ms
-pub const TOUCH_GOOD_WINDOW: f64 = 10.0 * FRAME_SEC; // 166.67 ms
+/// Official SDGB_160 Touch / TouchHold timing windows (asymmetric, NO FAST Perfect/Great/Good!):
+/// `[-9f, +9f]` CP (`-150..+150ms`), `(+9f, +12f]` Late Perfect, `(+12f, +15f]` Late Great,
+/// `(+15f, +18f]` Late Good (`+300ms`).
+pub const TOUCH_EARLY_WINDOW: f64 = 9.0 * FRAME_SEC; // -150.00 ms
+pub const TOUCH_LATE_CP_WINDOW: f64 = 9.0 * FRAME_SEC; // +150.00 ms
+pub const TOUCH_LATE_PH_WINDOW: f64 = 10.5 * FRAME_SEC; // +175.00 ms
+pub const TOUCH_LATE_PL_WINDOW: f64 = 12.0 * FRAME_SEC; // +200.00 ms
+pub const TOUCH_LATE_GH_WINDOW: f64 = 13.0 * FRAME_SEC; // +216.67 ms
+pub const TOUCH_LATE_GM_WINDOW: f64 = 14.0 * FRAME_SEC; // +233.33 ms
+pub const TOUCH_LATE_GL_WINDOW: f64 = 15.0 * FRAME_SEC; // +250.00 ms
+pub const TOUCH_GOOD_WINDOW: f64 = 18.0 * FRAME_SEC; // +300.00 ms
 
-pub const SLIDE_CP_WINDOW: f64 = 14.0 * FRAME_SEC; // 233.33 ms
-pub const SLIDE_PH_WINDOW: f64 = 17.0 * FRAME_SEC; // 283.33 ms
-pub const SLIDE_PL_WINDOW: f64 = 20.0 * FRAME_SEC; // 333.33 ms
-pub const SLIDE_GH_WINDOW: f64 = 23.0 * FRAME_SEC; // 383.33 ms
-pub const SLIDE_GM_WINDOW: f64 = 25.0 * FRAME_SEC; // 416.67 ms
-pub const SLIDE_GL_WINDOW: f64 = 27.0 * FRAME_SEC; // 450.00 ms
-pub const SLIDE_GOOD_WINDOW: f64 = 30.0 * FRAME_SEC; // 500.00 ms
+/// Official SDGB_160 SlideOut timing windows (relative to `t0 = slide_end - lastWaitTime`,
+/// with late side expanded by `+lastWaitTime`):
+/// - Critical: `[-14f, +14f + ext]`
+/// - Fast Great: `[-26f, -14f)` (Break sub-tiers at `-18f`, `-22f`, `-26f`)
+/// - Late Great: `(+14f + ext, +26f + ext]` (Break sub-tiers at `+17f`, `+20f`, `+26f`)
+/// - Fast Good: `< -26f` (never misses on early completion!)
+/// - Late Good: `(+26f + ext, +36f + ext]`
+pub const SLIDE_FAST_CP_WINDOW: f64 = 14.0 * FRAME_SEC; // -233.33 ms
+pub const SLIDE_FAST_GH_WINDOW: f64 = 18.0 * FRAME_SEC; // -300.00 ms
+pub const SLIDE_FAST_GM_WINDOW: f64 = 22.0 * FRAME_SEC; // -366.67 ms
+pub const SLIDE_FAST_GL_WINDOW: f64 = 26.0 * FRAME_SEC; // -433.33 ms
+
+pub const SLIDE_LATE_CP_BASE: f64 = 14.0 * FRAME_SEC; // +233.33 ms (+ ext)
+pub const SLIDE_LATE_GH_BASE: f64 = 17.0 * FRAME_SEC; // +283.33 ms (+ ext)
+pub const SLIDE_LATE_GM_BASE: f64 = 20.0 * FRAME_SEC; // +333.33 ms (+ ext)
+pub const SLIDE_LATE_GL_BASE: f64 = 26.0 * FRAME_SEC; // +433.33 ms (+ ext)
+pub const SLIDE_GOOD_WINDOW: f64 = 36.0 * FRAME_SEC; // +600.00 ms (+ ext)
+
+/// Official SDGB_160 Hold / TouchHold head & tail grace periods (`NoteJudge.cs`).
+pub const HOLD_HEAD_GRACE_SEC: f64 = 6.0 * FRAME_SEC; // 100.00 ms
+pub const HOLD_TAIL_GRACE_SEC: f64 = 12.0 * FRAME_SEC; // 200.00 ms
+pub const TOUCH_HOLD_HEAD_GRACE_SEC: f64 = 15.0 * FRAME_SEC; // 250.00 ms
+pub const TOUCH_HOLD_TAIL_GRACE_SEC: f64 = 12.0 * FRAME_SEC; // 200.00 ms
 
 /// Evaluates timing difference `delta = hit_time - target_time` for Tap / Hold Head / Slide Star.
 pub fn judge_tap(delta: f64, is_ex: bool) -> Option<(Judgment, FastLate)> {
@@ -168,61 +191,85 @@ pub fn judge_tap(delta: f64, is_ex: bool) -> Option<(Judgment, FastLate)> {
 }
 
 /// Evaluates timing difference `delta = hit_time - target_time` for Touch / TouchHold head.
+/// Official SDGB_160 Touch notes are asymmetric and have NO FAST Perfect/Great/Good:
+/// `[-150ms, +150ms]` is Critical Perfect, `(+150ms, +300ms]` is Late Perfect / Great / Good.
 pub fn judge_touch(delta: f64) -> Option<(Judgment, FastLate)> {
-    let abs_d = delta.abs();
-    if abs_d > TOUCH_GOOD_WINDOW {
+    if delta < -TOUCH_EARLY_WINDOW || delta > TOUCH_GOOD_WINDOW {
         return None;
     }
-    let fl = if abs_d <= TOUCH_CP_WINDOW {
-        FastLate::Exact
-    } else if delta < 0.0 {
-        FastLate::Fast
-    } else {
-        FastLate::Late
-    };
-    let j = if abs_d <= TOUCH_CP_WINDOW {
-        Judgment::CriticalPerfect
-    } else if abs_d <= TOUCH_P_WINDOW {
+    if delta <= TOUCH_LATE_CP_WINDOW {
+        return Some((Judgment::CriticalPerfect, FastLate::Exact));
+    }
+    let j = if delta <= TOUCH_LATE_PH_WINDOW {
         Judgment::PerfectHigh
-    } else if abs_d <= TOUCH_GREAT_WINDOW {
+    } else if delta <= TOUCH_LATE_PL_WINDOW {
+        Judgment::PerfectLow
+    } else if delta <= TOUCH_LATE_GH_WINDOW {
         Judgment::GreatHigh
+    } else if delta <= TOUCH_LATE_GM_WINDOW {
+        Judgment::GreatMid
+    } else if delta <= TOUCH_LATE_GL_WINDOW {
+        Judgment::GreatLow
     } else {
         Judgment::Good
     };
-    Some((j, fl))
+    Some((j, FastLate::Late))
 }
 
-/// Evaluates timing difference `delta = complete_time - slide_end_time` for Slide completion.
-pub fn judge_slide(delta: f64, is_ex: bool) -> (Judgment, FastLate) {
-    let abs_d = delta.abs();
-    let fl = if abs_d <= SLIDE_CP_WINDOW {
-        FastLate::Exact
-    } else if delta < 0.0 {
-        FastLate::Fast
-    } else {
-        FastLate::Late
-    };
-    if is_ex && abs_d <= SLIDE_GOOD_WINDOW {
-        return (Judgment::CriticalPerfect, FastLate::Exact);
+/// Evaluates official SDGB_160 Slide completion timing relative to
+/// `t0 = slide_end - last_wait_time` (`delta_from_t0 = complete_time - t0`) with late
+/// expansion `ext = last_wait_time`.
+pub fn judge_slide(
+    delta_from_t0: f64,
+    last_wait_time: f64,
+    is_break: bool,
+    is_ex: bool,
+) -> (Judgment, FastLate) {
+    let ext = last_wait_time.max(0.0);
+    if is_ex {
+        return if delta_from_t0 <= SLIDE_GOOD_WINDOW + ext {
+            (Judgment::CriticalPerfect, FastLate::Exact)
+        } else {
+            (Judgment::Miss, FastLate::Late)
+        };
     }
-    let j = if abs_d <= SLIDE_CP_WINDOW {
-        Judgment::CriticalPerfect
-    } else if abs_d <= SLIDE_PH_WINDOW {
-        Judgment::PerfectHigh
-    } else if abs_d <= SLIDE_PL_WINDOW {
-        Judgment::PerfectLow
-    } else if abs_d <= SLIDE_GH_WINDOW {
-        Judgment::GreatHigh
-    } else if abs_d <= SLIDE_GM_WINDOW {
-        Judgment::GreatMid
-    } else if abs_d <= SLIDE_GL_WINDOW {
-        Judgment::GreatLow
-    } else if abs_d <= SLIDE_GOOD_WINDOW {
-        Judgment::Good
+
+    if delta_from_t0 < -SLIDE_FAST_GL_WINDOW {
+        // Early completion never misses in official Sinmai -> always Fast Good
+        (Judgment::Good, FastLate::Fast)
+    } else if delta_from_t0 < -SLIDE_FAST_CP_WINDOW {
+        if is_break {
+            let j = if delta_from_t0 >= -SLIDE_FAST_GH_WINDOW {
+                Judgment::GreatHigh
+            } else if delta_from_t0 >= -SLIDE_FAST_GM_WINDOW {
+                Judgment::GreatMid
+            } else {
+                Judgment::GreatLow
+            };
+            (j, FastLate::Fast)
+        } else {
+            (Judgment::GreatHigh, FastLate::Fast)
+        }
+    } else if delta_from_t0 <= SLIDE_LATE_CP_BASE + ext {
+        (Judgment::CriticalPerfect, FastLate::Exact)
+    } else if delta_from_t0 <= SLIDE_LATE_GL_BASE + ext {
+        if is_break {
+            let j = if delta_from_t0 <= SLIDE_LATE_GH_BASE + ext {
+                Judgment::GreatHigh
+            } else if delta_from_t0 <= SLIDE_LATE_GM_BASE + ext {
+                Judgment::GreatMid
+            } else {
+                Judgment::GreatLow
+            };
+            (j, FastLate::Late)
+        } else {
+            (Judgment::GreatHigh, FastLate::Late)
+        }
+    } else if delta_from_t0 <= SLIDE_GOOD_WINDOW + ext {
+        (Judgment::Good, FastLate::Late)
     } else {
-        Judgment::Miss
-    };
-    (j, fl)
+        (Judgment::Miss, FastLate::Late)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

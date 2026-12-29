@@ -43,6 +43,12 @@ pub struct ChartNote {
     pub is_star: bool,
     /// Slide without visible/judged star tap (`?` or `!` or secondary chain head)
     pub is_slide_no_head: bool,
+    /// Slide appears instantaneously at full opacity (`!` modifier vs normal `?` fade-in)
+    #[serde(default)]
+    pub is_slide_instant: bool,
+    /// Optional per-segment durations when custom simai chain specifies per-segment brackets
+    #[serde(default)]
+    pub slide_seg_durations: Vec<f64>,
     /// Fireworks effect on Touch/TouchHold (`f`)
     pub has_fireworks: bool,
     /// Break flag specifically on the slide body (for `*` or `b` after duration)
@@ -249,10 +255,24 @@ pub fn parse_simai_chart(
         while j < len && (notes[j].time - notes[i].time).abs() < 0.002 {
             j += 1;
         }
-        // Count non-no-head notes at this timestamp
-        let active_count = (i..j)
-            .filter(|&k| !(notes[k].kind == NoteKind::Slide && notes[k].is_slide_no_head))
-            .count();
+        // Count independent heads at this timestamp:
+        // - all non-Slide notes (Tap, Hold, Touch, TouchHold — including Slide head stars)
+        // - any no-head Slide (`?` / `!`) that does NOT have a matching Tap star on the same button
+        let mut active_count = 0usize;
+        for k in i..j {
+            if notes[k].kind != NoteKind::Slide {
+                active_count += 1;
+            } else {
+                let has_head_tap = (i..j).any(|m| {
+                    notes[m].kind == NoteKind::Tap
+                        && notes[m].is_star
+                        && notes[m].button == notes[k].button
+                });
+                if !has_head_tap {
+                    active_count += 1;
+                }
+            }
+        }
         if active_count >= 2 {
             for note in &mut notes[i..j] {
                 note.is_each = true;
@@ -454,6 +474,8 @@ fn make_tap(
         is_each: false,
         is_star,
         is_slide_no_head: false,
+        is_slide_instant: false,
+        slide_seg_durations: Vec::new(),
         has_fireworks: false,
         is_slide_break: false,
         bpm,
@@ -513,6 +535,8 @@ fn parse_note_item(
                 is_each: false,
                 is_star: false,
                 is_slide_no_head: false,
+                is_slide_instant: false,
+                slide_seg_durations: Vec::new(),
                 has_fireworks,
                 is_slide_break: false,
                 bpm,
@@ -535,6 +559,8 @@ fn parse_note_item(
                 is_each: false,
                 is_star: false,
                 is_slide_no_head: false,
+                is_slide_instant: false,
+                slide_seg_durations: Vec::new(),
                 has_fireworks,
                 is_slide_break: false,
                 bpm,
@@ -587,6 +613,8 @@ fn parse_note_item(
             is_each: false,
             is_star: false,
             is_slide_no_head: false,
+            is_slide_instant: false,
+            slide_seg_durations: Vec::new(),
             has_fireworks: false,
             is_slide_break: false,
             bpm,
@@ -651,7 +679,8 @@ fn parse_slide_item(
 
     let head_break = head_mods.contains('b') || head_mods.contains('B');
     let head_ex = head_mods.contains('x') || head_mods.contains('X');
-    let no_head = head_mods.contains('?') || head_mods.contains('!');
+    let is_instant = head_mods.contains('!');
+    let no_head = head_mods.contains('?') || is_instant;
 
     // Emit the Star Tap head unless `?` or `!` suppresses it
     if !no_head {
@@ -669,36 +698,43 @@ fn parse_slide_item(
 
     // Multiple slides from the same head are separated by `*`
     let tracks = split_top_level(body_all, '*');
+    let mut parsed_tracks = Vec::new();
     for track in tracks {
         if track.is_empty() {
             continue;
         }
-        if let Some((segments, delay, duration, slide_break, slide_ex)) =
-            parse_slide_track(start_btn, &track, bpm)
-        {
-            let path = SlidePath::build(&segments);
-            out.push(ChartNote {
-                id: *next_id,
-                kind: NoteKind::Slide,
-                time,
-                button: start_btn,
-                touch_zone: None,
-                hold_duration: 0.0,
-                slide_delay: delay,
-                slide_duration: duration.max(0.05),
-                slide_segments: segments,
-                slide_path: Some(path),
-                is_break: slide_break,
-                is_ex: slide_ex,
-                is_each: false,
-                is_star: true,
-                is_slide_no_head: true, // head was already emitted as its own Star Tap note!
-                has_fireworks: false,
-                is_slide_break: slide_break,
-                bpm,
-            });
-            *next_id += 1;
+        if let Some(parsed) = parse_slide_track(start_btn, &track, bpm) {
+            parsed_tracks.push(parsed);
         }
+    }
+
+    // Official SDGB_160 rule: multiple `*` slide branches sharing one head are EACH (yellow)!
+    let multi_branch_each = parsed_tracks.len() >= 2;
+    for (segments, delay, duration, seg_durations, slide_break, slide_ex) in parsed_tracks {
+        let path = SlidePath::build(&segments);
+        out.push(ChartNote {
+            id: *next_id,
+            kind: NoteKind::Slide,
+            time,
+            button: start_btn,
+            touch_zone: None,
+            hold_duration: 0.0,
+            slide_delay: delay,
+            slide_duration: duration.max(0.05),
+            slide_segments: segments,
+            slide_path: Some(path),
+            is_break: slide_break,
+            is_ex: slide_ex,
+            is_each: multi_branch_each,
+            is_star: true,
+            is_slide_no_head: true, // head was already emitted as its own Star Tap note!
+            is_slide_instant: is_instant,
+            slide_seg_durations: seg_durations,
+            has_fireworks: false,
+            is_slide_break: slide_break,
+            bpm,
+        });
+        *next_id += 1;
     }
 }
 
@@ -706,8 +742,9 @@ fn parse_slide_track(
     initial_btn: u8,
     track: &str,
     bpm: f64,
-) -> Option<(Vec<SlideSegment>, f64, f64, bool, bool)> {
+) -> Option<(Vec<SlideSegment>, f64, f64, Vec<f64>, bool, bool)> {
     let mut segments = Vec::new();
+    let mut seg_brackets: Vec<Option<f64>> = Vec::new();
     let mut cur_btn = initial_btn;
     let bytes = track.as_bytes();
     let mut i = 0usize;
@@ -728,6 +765,9 @@ fn parse_slide_track(
                         total_delay = Some(delay);
                     }
                     total_duration += dur;
+                    if let Some(last_slot) = seg_brackets.last_mut() {
+                        *last_slot = Some(last_slot.unwrap_or(0.0) + dur);
+                    }
                     i += rel_close + 1;
                     continue;
                 } else {
@@ -765,6 +805,7 @@ fn parse_slide_track(
                         end_btn,
                         mid_btn: None,
                     });
+                    seg_brackets.push(None);
                     cur_btn = end_btn;
                 }
             }
@@ -786,6 +827,7 @@ fn parse_slide_track(
                         end_btn,
                         mid_btn: None,
                     });
+                    seg_brackets.push(None);
                     cur_btn = end_btn;
                 }
             }
@@ -805,6 +847,7 @@ fn parse_slide_track(
                         end_btn,
                         mid_btn: Some(mid_btn),
                     });
+                    seg_brackets.push(None);
                     cur_btn = end_btn;
                 }
             }
@@ -826,7 +869,18 @@ fn parse_slide_track(
         60.0 / bpm
     };
 
-    Some((segments, delay, duration, is_break, is_ex))
+    // If every segment in a multi-segment chain specified its own explicit duration bracket
+    // (e.g. `1-3[8:1]-5[4:1]`), preserve per-segment durations; otherwise leave empty so the
+    // engine uses official `ConnectSlide` constant arc-length velocity across the whole chain.
+    let explicit_per_seg =
+        segments.len() >= 2 && seg_brackets.iter().all(|d| d.unwrap_or(0.0) > 0.0);
+    let seg_durations = if explicit_per_seg {
+        seg_brackets.into_iter().map(|d| d.unwrap_or(0.0)).collect()
+    } else {
+        Vec::new()
+    };
+
+    Some((segments, delay, duration, seg_durations, is_break, is_ex))
 }
 
 fn extract_bracket(s: &str) -> Option<&str> {
