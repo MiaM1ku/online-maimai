@@ -5,6 +5,7 @@ import { MaiRenderer } from './renderer';
 import { MaiInputManager } from './input';
 import { MaiSongSelectView } from './songSelect';
 import { trackEvent } from './analytics';
+import { resolveMediaRoute } from './geoRoute';
 import { BUILTIN_SONGS } from './builtinCharts';
 import {
   deleteLocalSong,
@@ -17,12 +18,13 @@ import {
   savePersonalBest,
   saveSettings,
 } from './storage';
-import { REMOTE_MEDIA_BASE_URL } from './types';
+import { REMOTE_MEDIA_BASE_URL, REMOTE_MEDIA_BASE_URL_INTL } from './types';
 import type {
   CenterDisplayMode,
   ChartInfo,
   FrameSnapshot,
   LibrarySong,
+  MediaRouteMode,
   PlayerSettings,
   SensorMeta,
   SimaiSong,
@@ -274,14 +276,26 @@ class MaiTouchApp {
     this.renderer.resize();
   }
 
+  private activeMediaRouteLabel = '--';
+
   /**
-   * Loads the remote media library when `VITE_MEDIA_BASE_URL` is configured at build time.
-   * Pairs bundled `./catalog.json` (official metadata) with `${VITE_MEDIA_BASE_URL}`,
-   * falling back to `${VITE_MEDIA_BASE_URL}/index.json` if needed.
-   * When `VITE_MEDIA_BASE_URL` is empty, boots cleanly with built-in practice charts and local import.
+   * Loads the remote media library using geo-routed build-time env vars:
+   * - `VITE_MEDIA_BASE_URL` (or `VITE_MEDIA_BASE_URL_CN`): China Mainland CDN
+   * - `VITE_MEDIA_BASE_URL_INTL`: International CDN
+   * When `media_route === 'auto'`, probes `perfops.cloudflareperf.com/cdn-cgi/trace`;
+   * if `loc=CN`, selects CN route, otherwise INTL route.
    */
   private async loadFixedRemoteLibrary(): Promise<void> {
-    const mediaBase = REMOTE_MEDIA_BASE_URL;
+    const resolved = await resolveMediaRoute(this.settings.media_route);
+    const mediaBase = resolved.url;
+    this.activeMediaRouteLabel =
+      resolved.active === 'cn' ? '大陆' : resolved.active === 'intl' ? '海外' : '未配置';
+    const routeValEl = document.getElementById('valMediaRoute');
+    if (routeValEl) {
+      routeValEl.textContent = this.activeMediaRouteLabel;
+      routeValEl.title = resolved.reason;
+    }
+
     if (!mediaBase) {
       return;
     }
@@ -1051,6 +1065,14 @@ class MaiTouchApp {
     byId('valBgDim').textContent = `${Math.round(s.bg_dim * 100)}%`;
 
     byId<HTMLSelectElement>('setCenterDisplay').value = s.center_display;
+    const routeSel = byId<HTMLSelectElement>('setMediaRoute');
+    routeSel.value = s.media_route || 'auto';
+    byId('valMediaRoute').textContent = this.activeMediaRouteLabel;
+    // Hide route selector only if neither CN nor INTL env var is configured at build time
+    byId('mediaRouteRow').classList.toggle(
+      'hidden',
+      !REMOTE_MEDIA_BASE_URL && !REMOTE_MEDIA_BASE_URL_INTL
+    );
     byId<HTMLInputElement>('setAutoPlay').checked = s.auto_play;
     byId<HTMLInputElement>('setHMirror').checked = s.h_mirror;
     byId<HTMLInputElement>('setVMirror').checked = s.v_mirror;
@@ -1385,6 +1407,18 @@ class MaiTouchApp {
     byId<HTMLSelectElement>('setCenterDisplay').addEventListener('change', (e) => {
       this.settings.center_display = (e.target as HTMLSelectElement).value as CenterDisplayMode;
       saveSettings(this.settings);
+    });
+    byId<HTMLSelectElement>('setMediaRoute').addEventListener('change', async (e) => {
+      this.settings.media_route = (e.target as HTMLSelectElement).value as MediaRouteMode;
+      saveSettings(this.settings);
+      byId('valMediaRoute').textContent = '切换中...';
+      await this.loadFixedRemoteLibrary();
+      await this.refreshLibrary();
+      // Keep current song reference synced to the newly routed media URLs
+      if (this.currentSong) {
+        const updated = this.songs.find((s) => s.id === this.currentSong.id);
+        if (updated) this.currentSong = updated;
+      }
     });
 
     const bindCheck = (id: string, onChange: (c: boolean) => void) => {

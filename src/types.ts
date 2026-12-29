@@ -152,6 +152,7 @@ export interface SensorMeta {
 }
 
 export type CenterDisplayMode = 'ach_add' | 'ach_sub_101' | 'combo' | 'dx_score';
+export type MediaRouteMode = 'auto' | 'cn' | 'intl';
 
 export interface PlayerSettings {
   note_speed: number;
@@ -174,11 +175,18 @@ export interface PlayerSettings {
   vol_answer: number;
   vol_judge: number;
   vol_slide: number;
+  media_route: MediaRouteMode;
   remote_library_url: string;
 }
 
 export const REMOTE_MEDIA_BASE_URL: string = (
-  (import.meta.env.VITE_MEDIA_BASE_URL as string | undefined)?.trim() || ''
+  (import.meta.env.VITE_MEDIA_BASE_URL_CN as string | undefined)?.trim() ||
+  (import.meta.env.VITE_MEDIA_BASE_URL as string | undefined)?.trim() ||
+  ''
+).replace(/\/+$/, '');
+
+export const REMOTE_MEDIA_BASE_URL_INTL: string = (
+  (import.meta.env.VITE_MEDIA_BASE_URL_INTL as string | undefined)?.trim() || ''
 ).replace(/\/+$/, '');
 
 export const DEFAULT_SETTINGS: PlayerSettings = {
@@ -202,7 +210,8 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   vol_answer: 0.55,
   vol_judge: 0.85,
   vol_slide: 0.8,
-  remote_library_url: REMOTE_MEDIA_BASE_URL,
+  media_route: 'auto',
+  remote_library_url: REMOTE_MEDIA_BASE_URL || REMOTE_MEDIA_BASE_URL_INTL,
 };
 
 export interface SongLevelEntry {
