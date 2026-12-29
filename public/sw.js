@@ -1,10 +1,10 @@
-const CACHE_NAME = 'maitouch-dx-v11';
+const CACHE_NAME = 'maitouch-dx-v12';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(['./', './index.html', './manifest.webmanifest', './icon.svg']).catch(() => {})
+      cache.addAll(['./manifest.webmanifest', './icon.svg']).catch(() => {})
     )
   );
 });
@@ -25,7 +25,6 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Only cache same-origin app shell / assets / wasm binaries; skip large media & chart streams so Range/206 video seeking works natively
   if (url.origin !== self.location.origin) return;
   if (
     req.headers.has('range') ||
@@ -35,6 +34,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-First for HTML navigation so fresh deploys ALWAYS appear on first reload!
+  const isNav = req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html');
+  if (isNav) {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.ok && resp.type === 'basic') {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Cache-First for hashed immutable assets (/assets/*) and static metadata
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req)

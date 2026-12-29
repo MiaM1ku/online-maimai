@@ -510,16 +510,30 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   margin: 10px 14px 4px;
-  padding: 9px 14px 9px 18px;
+  padding: 8px 14px 8px 18px;
   border-radius: 100px;
   background: var(--nav-bg);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow: var(--shadow-sm);
-  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.dx-header-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.dx-quick-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .dx-brand {
@@ -558,8 +572,9 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   flex: 1;
+  min-width: 0;
   justify-content: flex-end;
 }
 
@@ -2219,42 +2234,67 @@ textarea {
 
 /* Responsive (Portrait Phone & Tablet Polish) */
 @media (max-width: 720px) {
-  /* Song Select Mobile */
+  /* Song Select Mobile: Ultra-Compact 2-Row Header so Carousel Never Clips! */
   .dx-select-header {
+    flex-direction: column;
+    align-items: stretch;
     margin: 6px 8px 2px;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border-radius: var(--radius-sm);
     gap: 6px;
   }
+  .dx-header-top {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .dx-brand-logo {
+    font-size: 14.5px;
+  }
   .dx-brand-sub {
     display: none;
+  }
+  .dx-quick-tools {
+    gap: 4px;
+  }
+  .dx-quick-tools .dx-tool-btn {
+    padding: 4px 8px;
+    font-size: 11px;
   }
   .dx-toolbar {
     width: 100%;
     justify-content: space-between;
     gap: 5px;
+    flex-wrap: nowrap;
   }
   .dx-search-input {
-    min-width: 120px;
+    min-width: 0;
     max-width: none;
-    padding: 5px 11px;
+    flex: 1.4;
+    padding: 5px 10px;
     font-size: 12px;
   }
-  .dx-select-ctrl,
-  .dx-tool-btn,
+  .dx-select-ctrl {
+    min-width: 0;
+    max-width: 118px;
+    padding: 5px 7px;
+    font-size: 11px;
+  }
   .dx-chip-check {
-    padding: 5px 9px;
-    font-size: 11.5px;
+    padding: 4px 8px;
+    font-size: 11px;
+    flex-shrink: 0;
   }
   .dx-catmode-bar {
-    padding: 4px 8px 2px;
-    gap: 6px;
+    padding: 3px 8px 1px;
+    gap: 4px;
   }
   .dx-catmode-tabs {
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
     max-width: 100%;
+    padding: 2px;
   }
   .dx-catmode-tabs::-webkit-scrollbar {
     display: none;
@@ -2262,48 +2302,98 @@ textarea {
   .dx-catmode-btn {
     white-space: nowrap;
     flex-shrink: 0;
-    padding: 4px 10px;
-    font-size: 11.5px;
+    padding: 3px 9px;
+    font-size: 11px;
   }
   .dx-folder-stats {
     display: none;
   }
   .dx-genre-strip {
-    padding: 4px 8px 6px;
+    padding: 3px 8px 4px;
+    gap: 5px;
+  }
+  .dx-genre-tab {
+    padding: 4px 10px;
+    font-size: 11.5px;
+  }
+  .dx-carousel-stage {
+    height: 100%;
+  }
+  .dx-card {
+    width: min(260px, 68vw);
+    padding: 10px;
+    gap: 6px;
+    border-radius: 18px;
+  }
+  .dx-jacket-frame {
+    width: auto;
+    height: min(176px, 24dvh);
+    max-height: 24dvh;
+    aspect-ratio: 1 / 1;
+  }
+  .dx-card-title {
+    font-size: 14px;
+  }
+  .dx-card-artist {
+    font-size: 11px;
+  }
+  .dx-card-meta-row {
+    font-size: 10.5px;
+    margin-top: 2px;
+    gap: 6px;
+  }
+  .dx-pb-strip {
+    margin-top: 3px;
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+  .dx-scrubber-bar {
+    padding: 2px 10px 0;
   }
   .dx-nav-arrow {
     width: 34px;
     height: 34px;
-    font-size: 14px;
+    font-size: 13px;
   }
   .dx-nav-left { left: 6px; }
   .dx-nav-right { right: 6px; }
   .dx-select-footer {
-    margin: 2px 8px 6px;
-    padding: 8px 10px;
+    margin: 2px 8px 4px;
+    padding: 6px 8px;
     border-radius: var(--radius-sm);
-    gap: 8px;
+    gap: 6px;
     justify-content: center;
   }
   .dx-diff-bar {
     width: 100%;
     min-width: 0;
+    gap: 5px;
+  }
+  .dx-diff-btn {
+    padding: 5px 4px;
+    border-radius: 12px;
   }
   .dx-diff-lv {
-    font-size: 16px;
+    font-size: 15px;
   }
   .dx-play-dock {
     width: 100%;
+    gap: 6px;
   }
   .dx-btn-auto {
     flex: 1;
-    padding: 9px;
-    font-size: 12.5px;
+    padding: 8px;
+    font-size: 12px;
   }
   .dx-btn-play {
     flex: 2;
-    padding: 9px;
-    font-size: 13.5px;
+    padding: 8px;
+    font-size: 13px;
+  }
+  .dx-site-footer {
+    padding: 1px 8px 4px;
+    font-size: 10px;
+    gap: 4px;
   }
 
   /* Play Stage Top Bar: Clean Compact 2-Row Mobile Layout (~76px total, zero overlap!) */

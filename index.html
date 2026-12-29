@@ -81,9 +81,17 @@
 
       <!-- Top Header: Brand + Official Sort + Search + Tools -->
       <header class="dx-select-header">
-        <div class="dx-brand">
-          <span class="dx-brand-logo">MaiTouch <em>DX</em></span>
-          <span class="dx-brand-sub">SELECT MUSIC</span>
+        <div class="dx-header-top">
+          <div class="dx-brand">
+            <span class="dx-brand-logo">MaiTouch <em>DX</em></span>
+            <span class="dx-brand-sub">SELECT MUSIC</span>
+          </div>
+          <div class="dx-quick-tools">
+            <button id="dxBtnPreviewToggle" class="dx-tool-btn active" type="button" title="开关试听">🔊 试听</button>
+            <button id="dxBtnViewToggle" class="dx-tool-btn" type="button" title="切换网格/滚轮">▦ 网格</button>
+            <button id="dxBtnImport" class="dx-tool-btn" type="button" title="导入谱面">📥 导入</button>
+            <button id="dxBtnSettings" class="dx-tool-btn" type="button" title="演奏设置">⚙ 设置</button>
+          </div>
         </div>
 
         <div class="dx-toolbar">
@@ -102,10 +110,6 @@
             <option value="ver_asc">排序: 收录版本 旧→新</option>
           </select>
           <label class="dx-chip-check"><input id="dxFilterBga" type="checkbox" /> 仅BGA</label>
-          <button id="dxBtnPreviewToggle" class="dx-tool-btn active" type="button">🔊 试听</button>
-          <button id="dxBtnViewToggle" class="dx-tool-btn" type="button">▦ 网格</button>
-          <button id="dxBtnImport" class="dx-tool-btn" type="button">📥 导入</button>
-          <button id="dxBtnSettings" class="dx-tool-btn" type="button">⚙ 设置</button>
         </div>
       </header>
 
