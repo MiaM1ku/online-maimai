@@ -744,9 +744,14 @@ class MaiTouchApp {
       this.audio.tickSynthBgm(songTime);
       this.syncBgaVideo(songTime, true);
 
-      const touchXY = this.input.getFlatTouchXY();
+      const touchSegs = this.input.consumeTouchSegments();
       const keyMask = this.input.getKeyButtonMask();
-      const snapJson = this.engine.step(songTime, dt * this.settings.playback_speed, touchXY, keyMask);
+      const snapJson = this.engine.step_rich(
+        songTime,
+        dt * this.settings.playback_speed,
+        touchSegs,
+        keyMask
+      );
       const snap = JSON.parse(snapJson) as FrameSnapshot;
       this.lastSnap = snap;
 
@@ -1027,11 +1032,15 @@ class MaiTouchApp {
         touch_speed: this.settings.touch_speed,
         offset_a_ms: this.settings.offset_a_ms,
         offset_b_ms: this.settings.offset_b_ms,
+        slide_offset_ms: this.settings.slide_offset_ms,
+        slide_hit_scale: this.settings.slide_hit_scale,
+        show_outer_buttons: this.settings.show_outer_buttons,
         auto_play: this.settings.auto_play,
         h_mirror: this.settings.h_mirror,
         v_mirror: this.settings.v_mirror,
       })
     );
+    this.renderer.setShowOuterButtons(this.settings.show_outer_buttons);
     this.syncSlidePathsToRenderer();
     this.audio.updateVolumes(this.settings);
     this.audio.setPlaybackRate(this.settings.playback_speed);
@@ -1055,6 +1064,12 @@ class MaiTouchApp {
     byId<HTMLInputElement>('setPlaybackSpeed').value = String(s.playback_speed);
     byId('valPlaybackSpeed').textContent = `${s.playback_speed.toFixed(2)}x`;
 
+    byId<HTMLInputElement>('setSlideOffset').value = String(s.slide_offset_ms);
+    byId('valSlideOffset').textContent = `${s.slide_offset_ms >= 0 ? '+' : ''}${(s.slide_offset_ms / 300).toFixed(1)}`;
+
+    byId<HTMLInputElement>('setSlideHitScale').value = String(s.slide_hit_scale);
+    byId('valSlideHitScale').textContent = `${s.slide_hit_scale.toFixed(2)}x`;
+
     byId<HTMLInputElement>('setOffsetA').value = String(s.offset_a_ms);
     byId<HTMLInputElement>('setOffsetB').value = String(s.offset_b_ms);
 
@@ -1076,6 +1091,7 @@ class MaiTouchApp {
     byId<HTMLInputElement>('setAutoPlay').checked = s.auto_play;
     byId<HTMLInputElement>('setHMirror').checked = s.h_mirror;
     byId<HTMLInputElement>('setVMirror').checked = s.v_mirror;
+    byId<HTMLInputElement>('setShowOuterButtons').checked = s.show_outer_buttons;
     byId<HTMLInputElement>('setShowSensors').checked = s.show_sensors;
     byId<HTMLInputElement>('setShowFastLate').checked = s.show_fast_late;
     byId<HTMLInputElement>('setShowTouchPts').checked = s.show_touch_points;
@@ -1360,6 +1376,18 @@ class MaiTouchApp {
       (v) => (this.settings.playback_speed = v)
     );
     bindRange(
+      'setSlideOffset',
+      'valSlideOffset',
+      (v) => `${v >= 0 ? '+' : ''}${(v / 300).toFixed(1)}`,
+      (v) => (this.settings.slide_offset_ms = v)
+    );
+    bindRange(
+      'setSlideHitScale',
+      'valSlideHitScale',
+      (v) => `${v.toFixed(2)}x`,
+      (v) => (this.settings.slide_hit_scale = v)
+    );
+    bindRange(
       'setNoteScale',
       'valNoteScale',
       (v) => `${v.toFixed(2)}x`,
@@ -1430,6 +1458,7 @@ class MaiTouchApp {
     bindCheck('setAutoPlay', (c) => (this.settings.auto_play = c));
     bindCheck('setHMirror', (c) => (this.settings.h_mirror = c));
     bindCheck('setVMirror', (c) => (this.settings.v_mirror = c));
+    bindCheck('setShowOuterButtons', (c) => (this.settings.show_outer_buttons = c));
     bindCheck('setShowSensors', (c) => (this.settings.show_sensors = c));
     bindCheck('setShowFastLate', (c) => (this.settings.show_fast_late = c));
     bindCheck('setShowTouchPts', (c) => (this.settings.show_touch_points = c));

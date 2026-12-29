@@ -256,7 +256,7 @@ export class WasmMaiEngine {
         wasm.wasmmaiengine_seek(this.__wbg_ptr, time_sec);
     }
     /**
-     * Steps one frame and returns JSON `FrameSnapshot`.
+     * Steps one frame with legacy `[x, y, ...]` touch coordinates and returns JSON `FrameSnapshot`.
      * @param {number} song_time
      * @param {number} dt
      * @param {Float32Array} touch_xy
@@ -270,6 +270,36 @@ export class WasmMaiEngine {
             const ptr0 = passArrayF32ToWasm0(touch_xy, wasm.__wbindgen_malloc);
             const len0 = WASM_VECTOR_LEN;
             const ret = wasm.wasmmaiengine_step(this.__wbg_ptr, song_time, dt, ptr0, len0, key_button_mask);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Steps one frame with rich coalesced multi-touch sweep segments
+     * `[x0, y0, x1, y1, just_pressed, ...]` (5 floats per segment) for zero-tunneling slides
+     * and clean outer-button vs inner-screen input separation.
+     * @param {number} song_time
+     * @param {number} dt
+     * @param {Float32Array} touch_segments
+     * @param {number} key_button_mask
+     * @returns {string}
+     */
+    step_rich(song_time, dt, touch_segments, key_button_mask) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passArrayF32ToWasm0(touch_segments, wasm.__wbindgen_malloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.wasmmaiengine_step_rich(this.__wbg_ptr, song_time, dt, ptr0, len0, key_button_mask);
             var ptr2 = ret[0];
             var len2 = ret[1];
             if (ret[3]) {

@@ -23,10 +23,78 @@ interface ChevronSample {
   angle: number;
 }
 
+interface WifiBarSample {
+  index: number; // 0..10
+  u: number;
+  x: number;
+  y: number;
+  rad: number;
+  dwNorm: number; // normalized to R = 1.0
+  dhNorm: number;
+}
+
 interface CachedSlidePath {
+  isWifi: boolean;
   main: ChevronSample[];
-  wifiLeft: ChevronSample[];
-  wifiRight: ChevronSample[];
+  wifiBars: WifiBarSample[];
+  wifiStartX: number;
+  wifiStartY: number;
+  wifiLeftEndX: number;
+  wifiLeftEndY: number;
+  wifiCenterEndX: number;
+  wifiCenterEndY: number;
+  wifiRightEndX: number;
+  wifiRightEndY: number;
+}
+
+// Exact official WiFi bar geometry (`wifi_0..10.png` dimensions + offset + scale delta)
+// normalized to `innerCirleBase = 44.45` (matching official maimai DX / web-mai-chart-x).
+const WIFI_BAR_SPECS: ReadonlyArray<[number, number, number, number]> = [
+  [111, 68, -3.0, 0.0],
+  [160, 90, -3.5, -0.004],
+  [204, 110, -4.6, -0.0035],
+  [253, 136, -5.5, -0.004],
+  [298, 154, -6.5, -0.003],
+  [353, 179, -6.2, -0.003],
+  [410, 205, -5.75, -0.003],
+  [464, 226, -5.45, -0.003],
+  [519, 251, -5.4, -0.004],
+  [571, 271, -5.2, -0.003],
+  [653, 313, -3.9, -0.003],
+];
+const WIFI_INNER_BASE = 44.45;
+const WIFI_ANGLE_OFFSET = -1.176522; // -67.4 deg bisector alignment for official wifi_*.png
+
+function buildWifiBars(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number
+): WifiBarSample[] {
+  const dx = endX - startX;
+  const dy = endY - startY;
+  const totalLen = Math.hypot(dx, dy);
+  if (totalLen < 1e-4) return [];
+  const rot = Math.atan2(dy, dx);
+  const rad = rot + WIFI_ANGLE_OFFSET;
+  const bars: WifiBarSample[] = [];
+  // Place 11 expanding WiFi bars along the start->end span (from u ~ 0.14 to 0.94)
+  for (let idx = 0; idx <= 10; idx++) {
+    const [w, h, distOffUnits, scaleDelta] = WIFI_BAR_SPECS[idx];
+    const baseU = (idx + 1) / 11.4;
+    const u = Math.max(0.05, Math.min(0.97, baseU + (distOffUnits / WIFI_INNER_BASE) * 0.42));
+    const sf = (0.096 + scaleDelta) / WIFI_INNER_BASE;
+    bars.push({
+      index: idx,
+      u,
+      x: startX + dx * u,
+      y: startY + dy * u,
+      rad,
+      dwNorm: w * sf,
+      dhNorm: h * sf,
+    });
+  }
+  return bars;
 }
 
 interface SensorPoly {
@@ -214,6 +282,7 @@ export class MaiRenderer {
   private staticCtx: CanvasRenderingContext2D;
   private staticDirty = true;
   private lastKeyHints = false;
+  private showOuterButtons = true;
 
   // Offscreen cached Center HUD (rebuilt ONLY when text/mode/size changes -> zero per-frame fillText!)
   private hudCanvas: HTMLCanvasElement;
@@ -279,12 +348,39 @@ export class MaiRenderer {
   public setSlidePaths(paths: SlidePathExport[]): void {
     this.slideCache.clear();
     for (const p of paths) {
+      const n = Math.floor(p.points.length / 2);
+      const sx = n > 0 ? p.points[0] : 0;
+      const sy = n > 0 ? p.points[1] : -1;
+      const cx = n > 0 ? p.points[(n - 1) * 2] : 0;
+      const cy = n > 0 ? p.points[(n - 1) * 2 + 1] : 1;
+
+      const ln = Math.floor(p.wifi_left.length / 2);
+      const rn = Math.floor(p.wifi_right.length / 2);
+      const lx = ln > 0 ? p.wifi_left[(ln - 1) * 2] : cx;
+      const ly = ln > 0 ? p.wifi_left[(ln - 1) * 2 + 1] : cy;
+      const rx = rn > 0 ? p.wifi_right[(rn - 1) * 2] : cx;
+      const ry = rn > 0 ? p.wifi_right[(rn - 1) * 2 + 1] : cy;
+
       this.slideCache.set(p.id, {
-        main: buildChevrons(p.points, 0.145),
-        wifiLeft: p.wifi_left.length >= 4 ? buildChevrons(p.wifi_left, 0.17) : [],
-        wifiRight: p.wifi_right.length >= 4 ? buildChevrons(p.wifi_right, 0.17) : [],
+        isWifi: Boolean(p.is_wifi),
+        main: p.is_wifi ? [] : buildChevrons(p.points, 0.145),
+        wifiBars: p.is_wifi ? buildWifiBars(sx, sy, cx, cy) : [],
+        wifiStartX: sx,
+        wifiStartY: sy,
+        wifiLeftEndX: lx,
+        wifiLeftEndY: ly,
+        wifiCenterEndX: cx,
+        wifiCenterEndY: cy,
+        wifiRightEndX: rx,
+        wifiRightEndY: ry,
       });
     }
+  }
+
+  public setShowOuterButtons(show: boolean): void {
+    if (this.showOuterButtons === show) return;
+    this.showOuterButtons = show;
+    this.resize();
   }
 
   public resize(): void {
@@ -309,8 +405,9 @@ export class MaiRenderer {
 
     this.centerX = w / 2;
     this.centerY = h / 2;
-    // Fit the full 1.40R raised arcade cabinet housing cleanly edge-to-edge (~98.5% of min axis)
-    this.ringRadius = Math.min(w, h) / (BEZEL_HOUSING_OUTER * 2.02);
+    // When outer physical buttons are hidden (pure inner-screen AstroDX mode), expand the playfield +20%!
+    const outerExtent = this.showOuterButtons ? BEZEL_HOUSING_OUTER : SCREEN_OUTER_R + 0.035;
+    this.ringRadius = Math.min(w, h) / (outerExtent * 2.02);
 
     // Rebuild 33-zone ITO capacitive sensor polygons at current pixel layout
     this.sensorPolys = buildSensorPolygons(this.centerX, this.centerY, this.ringRadius);
@@ -386,14 +483,15 @@ export class MaiRenderer {
     ctx.fillRect(0, 0, w, h);
 
     // 2. Authentic maimai DX White Cabinet Outer Housing Ring (baked ONCE with soft drop shadow!)
+    const housingR = this.showOuterButtons ? R * BEZEL_HOUSING_OUTER : screenR + R * 0.025;
     ctx.save();
     ctx.beginPath();
-    ctx.arc(cx, cy, R * BEZEL_HOUSING_OUTER, 0, Math.PI * 2);
+    ctx.arc(cx, cy, housingR, 0, Math.PI * 2);
     const housingGrad = ctx.createLinearGradient(
-      cx - R * 1.4,
-      cy - R * 1.4,
-      cx + R * 1.4,
-      cy + R * 1.4
+      cx - housingR,
+      cy - housingR,
+      cx + housingR,
+      cy + housingR
     );
     housingGrad.addColorStop(0, '#eef2fa');
     housingGrad.addColorStop(0.5, '#dbe3f1');
@@ -405,11 +503,13 @@ export class MaiRenderer {
     ctx.fill();
     ctx.restore();
 
-    // Recessed dark bezel trench where the 8 physical buttons sit
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * (BTN_OUTER_R + 0.015), 0, Math.PI * 2);
-    ctx.fillStyle = '#334155';
-    ctx.fill();
+    if (this.showOuterButtons) {
+      // Recessed dark bezel trench where the 8 physical buttons sit
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * (BTN_OUTER_R + 0.015), 0, Math.PI * 2);
+      ctx.fillStyle = '#334155';
+      ctx.fill();
+    }
 
     // Punch a razor-clean transparent circular window for the hardware-decoded DOM BGA layer!
     ctx.save();
@@ -441,50 +541,52 @@ export class MaiRenderer {
     }
     ctx.stroke();
 
-    // 3. 8 Chunky Raised White Physical Arcade Buttons (maimai DX handcam proportions!)
-    for (let i = 0; i < 8; i++) {
-      const a0 = -Math.PI / 2 + i * (Math.PI / 4) + BTN_HALF_GAP;
-      const a1 = -Math.PI / 2 + (i + 1) * (Math.PI / 4) - BTN_HALF_GAP;
-      const midA = (a0 + a1) * 0.5;
+    // 3. 8 Chunky Raised White Physical Arcade Buttons (only when outer buttons enabled!)
+    if (this.showOuterButtons) {
+      for (let i = 0; i < 8; i++) {
+        const a0 = -Math.PI / 2 + i * (Math.PI / 4) + BTN_HALF_GAP;
+        const a1 = -Math.PI / 2 + (i + 1) * (Math.PI / 4) - BTN_HALF_GAP;
+        const midA = (a0 + a1) * 0.5;
 
-      traceCurvedButtonPath(ctx, cx, cy, R * BTN_INNER_R, R * BTN_OUTER_R, a0, a1);
-      const capGrad = ctx.createLinearGradient(
-        cx + Math.cos(midA) * R * BTN_INNER_R,
-        cy + Math.sin(midA) * R * BTN_INNER_R,
-        cx + Math.cos(midA) * R * BTN_OUTER_R,
-        cy + Math.sin(midA) * R * BTN_OUTER_R
-      );
-      capGrad.addColorStop(0, '#ffffff');
-      capGrad.addColorStop(0.65, '#f8fafc');
-      capGrad.addColorStop(1, '#e2e8f0');
-      ctx.fillStyle = capGrad;
-      ctx.fill();
+        traceCurvedButtonPath(ctx, cx, cy, R * BTN_INNER_R, R * BTN_OUTER_R, a0, a1);
+        const capGrad = ctx.createLinearGradient(
+          cx + Math.cos(midA) * R * BTN_INNER_R,
+          cy + Math.sin(midA) * R * BTN_INNER_R,
+          cx + Math.cos(midA) * R * BTN_OUTER_R,
+          cy + Math.sin(midA) * R * BTN_OUTER_R
+        );
+        capGrad.addColorStop(0, '#ffffff');
+        capGrad.addColorStop(0.65, '#f8fafc');
+        capGrad.addColorStop(1, '#e2e8f0');
+        ctx.fillStyle = capGrad;
+        ctx.fill();
 
-      ctx.lineWidth = Math.max(1.5, R * 0.012);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
-      ctx.stroke();
+        ctx.lineWidth = Math.max(1.5, R * 0.012);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.stroke();
 
-      traceCurvedButtonPath(
-        ctx,
-        cx,
-        cy,
-        R * (BTN_INNER_R + 0.025),
-        R * (BTN_OUTER_R - 0.022),
-        a0 + 0.012,
-        a1 - 0.012
-      );
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+        traceCurvedButtonPath(
+          ctx,
+          cx,
+          cy,
+          R * (BTN_INNER_R + 0.025),
+          R * (BTN_OUTER_R - 0.022),
+          a0 + 0.012,
+          a1 - 0.012
+        );
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
 
-      const labelR = R * ((BTN_INNER_R + BTN_OUTER_R) * 0.5);
-      const lx = cx + Math.cos(midA) * labelR;
-      const ly = cy + Math.sin(midA) * labelR;
-      ctx.fillStyle = '#475569';
-      ctx.font = `800 ${Math.max(11, Math.round(R * 0.085))}px system-ui, -apple-system, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(showKeyHints ? `${i + 1} (${BUTTON_KEYS[i]})` : `${i + 1}`, lx, ly);
+        const labelR = R * ((BTN_INNER_R + BTN_OUTER_R) * 0.5);
+        const lx = cx + Math.cos(midA) * labelR;
+        const ly = cy + Math.sin(midA) * labelR;
+        ctx.fillStyle = '#475569';
+        ctx.font = `800 ${Math.max(11, Math.round(R * 0.085))}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(showKeyHints ? `${i + 1} (${BUTTON_KEYS[i]})` : `${i + 1}`, lx, ly);
+      }
     }
 
     ctx.restore();
@@ -508,6 +610,10 @@ export class MaiRenderer {
     }
     this.lastFpsStamp = nowMs;
 
+    if (this.showOuterButtons !== settings.show_outer_buttons) {
+      this.setShowOuterButtons(settings.show_outer_buttons);
+    }
+
     if (this.staticDirty || this.lastKeyHints !== showKeyHints) {
       this.rebuildStaticLayer(showKeyHints);
     }
@@ -526,16 +632,18 @@ export class MaiRenderer {
     // Switch to logical CSS coordinate space
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    // 2. Dynamic LED button press & judgment flash overlays (ONLY on active/flashing buttons)
-    this.drawDynamicButtonLeds(
-      ctx,
-      cx,
-      cy,
-      R,
-      snap?.active_button_mask ?? 0,
-      snap?.effects ?? [],
-      showKeyHints
-    );
+    // 2. Dynamic LED button press & judgment flash overlays (ONLY when outer buttons enabled!)
+    if (this.showOuterButtons) {
+      this.drawDynamicButtonLeds(
+        ctx,
+        cx,
+        cy,
+        R,
+        snap?.active_button_mask ?? 0,
+        snap?.effects ?? [],
+        showKeyHints
+      );
+    }
 
     // 3. Real 33-zone ITO capacitive sensor highlight (always lights touched sectors; draws all outlines if show_sensors)
     const sensorLo = snap?.active_sensor_mask_lo ?? 0;
@@ -1096,6 +1204,73 @@ export class MaiRenderer {
     const cached = this.slideCache.get(note.id);
     if (!cached) return;
 
+    const baseAlpha = Math.max(0.18, note.slide_alpha);
+
+    if (cached.isWifi) {
+      // Official 11-bar expanding maimai DX WiFi fan (`wifi_0..10.png`, `wifi_each_*`, `wifi_break_*`)!
+      const variant = note.is_break ? 'break' : note.is_each ? 'each' : 'normal';
+      const fallbackColor = note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8';
+      ctx.globalAlpha = baseAlpha;
+      for (let i = 0; i < cached.wifiBars.length; i++) {
+        const bar = cached.wifiBars[i];
+        if (bar.u < note.slide_cleared_u) continue;
+        const img = this.skin.getWifi(variant, bar.index);
+        const bx = cx + bar.x * R;
+        const by = cy + bar.y * R;
+        const dw = bar.dwNorm * R;
+        const dh = bar.dhNorm * R;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(bar.rad);
+        if (img) {
+          ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
+        } else {
+          ctx.strokeStyle = fallbackColor;
+          ctx.lineWidth = Math.max(3, R * 0.025);
+          ctx.beginPath();
+          ctx.moveTo(-dw * 0.45, dh * 0.3);
+          ctx.lineTo(0, dh * 0.3);
+          ctx.lineTo(dw * 0.45, -dh * 0.35);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+
+      // Official 3 synchronized sweeping WiFi stars (left, center, right fan lanes)!
+      if (note.slide_star_u >= 0) {
+        const u = Math.max(0, Math.min(1, note.slide_star_u));
+        const starSize = R * 0.27 * noteScale * (u > 0 ? 1.04 : 0.92);
+        const starKey: SkinKey = note.is_break
+          ? 'star_break'
+          : note.is_each
+          ? 'star_each'
+          : 'star';
+        const starImg = this.skin.get(starKey);
+        const targets: ReadonlyArray<[number, number]> = [
+          [cached.wifiLeftEndX, cached.wifiLeftEndY],
+          [cached.wifiCenterEndX, cached.wifiCenterEndY],
+          [cached.wifiRightEndX, cached.wifiRightEndY],
+        ];
+        for (let k = 0; k < 3; k++) {
+          const [ex, ey] = targets[k];
+          const sx = cx + (cached.wifiStartX + (ex - cached.wifiStartX) * u) * R;
+          const sy = cy + (cached.wifiStartY + (ey - cached.wifiStartY) * u) * R;
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, baseAlpha + 0.15);
+          ctx.translate(sx, sy);
+          ctx.rotate(note.star_angle + u * 8);
+          if (starImg) {
+            ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
+          } else {
+            this.drawFallbackStar(ctx, starSize * 0.5, fallbackColor);
+          }
+          ctx.restore();
+        }
+      }
+      return;
+    }
+
     const slideKey: SkinKey = note.is_break
       ? 'slide_break'
       : note.is_each
@@ -1105,36 +1280,6 @@ export class MaiRenderer {
 
     const chevH = R * 0.195 * noteScale;
     const chevW = chevH * (70 / 94);
-    const baseAlpha = Math.max(0.18, note.slide_alpha);
-
-    if (cached.wifiLeft.length > 0) {
-      this.drawChevronList(
-        ctx,
-        cx,
-        cy,
-        R,
-        cached.wifiLeft,
-        note.slide_cleared_u,
-        chevImg,
-        chevW * 0.78,
-        chevH * 0.78,
-        baseAlpha * 0.85,
-        note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
-      );
-      this.drawChevronList(
-        ctx,
-        cx,
-        cy,
-        R,
-        cached.wifiRight,
-        note.slide_cleared_u,
-        chevImg,
-        chevW * 0.78,
-        chevH * 0.78,
-        baseAlpha * 0.85,
-        note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
-      );
-    }
 
     this.drawChevronList(
       ctx,

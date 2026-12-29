@@ -90,7 +90,7 @@ impl WasmMaiEngine {
         self.inner.seek(time_sec);
     }
 
-    /// Steps one frame and returns JSON `FrameSnapshot`.
+    /// Steps one frame with legacy `[x, y, ...]` touch coordinates and returns JSON `FrameSnapshot`.
     pub fn step(
         &mut self,
         song_time: f64,
@@ -99,6 +99,22 @@ impl WasmMaiEngine {
         key_button_mask: u8,
     ) -> Result<String, JsValue> {
         let snap = self.inner.step(song_time, dt, touch_xy, key_button_mask);
+        serde_json::to_string(&snap).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Steps one frame with rich coalesced multi-touch sweep segments
+    /// `[x0, y0, x1, y1, just_pressed, ...]` (5 floats per segment) for zero-tunneling slides
+    /// and clean outer-button vs inner-screen input separation.
+    pub fn step_rich(
+        &mut self,
+        song_time: f64,
+        dt: f64,
+        touch_segments: &[f32],
+        key_button_mask: u8,
+    ) -> Result<String, JsValue> {
+        let snap = self
+            .inner
+            .step_rich(song_time, dt, touch_segments, key_button_mask);
         serde_json::to_string(&snap).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -265,6 +281,43 @@ E
             t2 += dt;
         }
         assert_eq!(last2.unwrap().score.hold.miss, 1);
+    }
+
+    #[test]
+    fn test_outer_inner_separation_and_slide_skip_zone() {
+        // 1. Pressing physical outer button 1 (r = 1.25) triggers button 1 ONLY, NOT inner Touch A1!
+        let maidata = "&title=Sep\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}A1,2,E";
+        let mut eng = GameEngine::new();
+        eng.load_maidata(maidata, 5).unwrap();
+        let p1 = geometry::button_pos(0);
+        // Tap outer button 1 at t=1.0s (r = 1.25)
+        let segs_outer = [p1.x * 1.25, p1.y * 1.25, p1.x * 1.25, p1.y * 1.25, 1.0];
+        let snap1 = eng.step_rich(1.0, 1.0 / 60.0, &segs_outer, 0);
+        assert_eq!(snap1.score.touch.critical, 0, "outer bezel button must NOT trigger inner A1 Touch!");
+        assert_ne!(snap1.active_button_mask & 1, 0, "outer bezel button 1 should be active");
+
+        // 2. Dragging across inner A2 (just_pressed = 0) at t=1.5s must NOT accidentally eat Tap on button 2!
+        let p2 = geometry::button_pos(1);
+        let segs_drag = [p1.x * 0.85, p1.y * 0.85, p2.x * 0.85, p2.y * 0.85, 0.0];
+        let snap2 = eng.step_rich(1.5, 1.0 / 60.0, &segs_drag, 0);
+        assert_eq!(snap2.score.tap.critical + snap2.score.tap.perfect, 0, "inner drag must NOT eat Tap!");
+
+        // 3. Fast swept WiFi slide (`1w5[4:2]`) completes with skip-zone + expanded hit area!
+        let wifi_md = "&title=Wifi\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}1w5[4:2],,,,E";
+        let mut eng_w = GameEngine::new();
+        eng_w.load_maidata(wifi_md, 5).unwrap();
+        let paths = eng_w.export_slide_paths();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].is_wifi, "WiFi slide must be flagged is_wifi=true");
+
+        let p_start = geometry::button_pos(0);
+        let p_end = geometry::button_pos(4);
+        // Tap star head at t=1.0
+        eng_w.step_rich(1.0, 1.0 / 60.0, &[p_start.x, p_start.y, p_start.x, p_start.y, 1.0], 0);
+        // Sweep across in 2 quick hops (jumping middle checkpoints!) finishing around t=2.5s
+        eng_w.step_rich(1.8, 1.0 / 60.0, &[p_start.x * 0.7, p_start.y * 0.7, 0.0, 0.0, 0.0], 0);
+        let snap_w = eng_w.step_rich(2.5, 1.0 / 60.0, &[0.0, 0.0, p_end.x * 0.9, p_end.y * 0.9, 0.0], 0);
+        assert_eq!(snap_w.score.slide.critical, 1, "WiFi slide should complete as Critical Perfect!");
     }
 
     #[test]

@@ -84,6 +84,7 @@ export interface RenderNote {
 
 export interface SlidePathExport {
   id: number;
+  is_wifi: boolean;
   points: number[];
   wifi_left: number[];
   wifi_right: number[];
@@ -159,6 +160,9 @@ export interface PlayerSettings {
   touch_speed: number;
   offset_a_ms: number;
   offset_b_ms: number;
+  slide_offset_ms: number;
+  slide_hit_scale: number;
+  show_outer_buttons: boolean;
   playback_speed: number;
   auto_play: boolean;
   h_mirror: boolean;
@@ -194,6 +198,9 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   touch_speed: 7.0,
   offset_a_ms: 0,
   offset_b_ms: 0,
+  slide_offset_ms: 0,
+  slide_hit_scale: 1.3,
+  show_outer_buttons: true,
   playback_speed: 1.0,
   auto_play: false,
   h_mirror: false,

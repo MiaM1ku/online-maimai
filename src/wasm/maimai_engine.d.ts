@@ -34,9 +34,15 @@ export class WasmMaiEngine {
    */
   seek(time_sec: number): void;
   /**
-   * Steps one frame and returns JSON `FrameSnapshot`.
+   * Steps one frame with legacy `[x, y, ...]` touch coordinates and returns JSON `FrameSnapshot`.
    */
   step(song_time: number, dt: number, touch_xy: Float32Array, key_button_mask: number): string;
+  /**
+   * Steps one frame with rich coalesced multi-touch sweep segments
+   * `[x0, y0, x1, y1, just_pressed, ...]` (5 floats per segment) for zero-tunneling slides
+   * and clean outer-button vs inner-screen input separation.
+   */
+  step_rich(song_time: number, dt: number, touch_segments: Float32Array, key_button_mask: number): string;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -52,6 +58,7 @@ export interface InitOutput {
   readonly wasmmaiengine_seek: (a: number, b: number) => void;
   readonly wasmmaiengine_select_difficulty: (a: number, b: number) => [number, number, number, number];
   readonly wasmmaiengine_step: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+  readonly wasmmaiengine_step_rich: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
   readonly wasmmaiengine_update_settings: (a: number, b: number, c: number) => [number, number];
   readonly __wbindgen_export_0: WebAssembly.Table;
   readonly __wbindgen_malloc: (a: number, b: number) => number;

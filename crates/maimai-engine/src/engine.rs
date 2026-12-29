@@ -1,4 +1,7 @@
-use crate::geometry::{button_pos, hit_test_point, Point2};
+use crate::geometry::{
+    button_pos, button_sector_at, dist_point_to_segment_sq, hit_test_inner_sensors, sensor_pos,
+    Point2, SENSOR_COUNT,
+};
 use crate::scoring::{
     judge_slide, judge_tap, judge_touch, FastLate, Judgment, ScoreSnapshot, ScoreTracker,
     SLIDE_GOOD_WINDOW, TAP_GOOD_WINDOW, TOUCH_GOOD_WINDOW,
@@ -31,10 +34,27 @@ pub struct EngineSettings {
     pub offset_a_ms: f64,
     /// Timing B: judgment-only offset in ms
     pub offset_b_ms: f64,
+    /// Slide visual timing offset in ms (-300..+300, official maimai Slide Timing -1.0..+1.0)
+    #[serde(default)]
+    pub slide_offset_ms: f64,
+    /// AstroDX-style expanded slide hit-zone multiplier (1.0 .. 1.6, default 1.30)
+    #[serde(default = "default_slide_hit_scale")]
+    pub slide_hit_scale: f32,
+    /// Whether physical outer bezel buttons are shown/enabled
+    #[serde(default = "default_true")]
+    pub show_outer_buttons: bool,
     /// AutoPlay mode (true = watch like MaiViewer, false = interactive play)
     pub auto_play: bool,
     pub h_mirror: bool,
     pub v_mirror: bool,
+}
+
+fn default_slide_hit_scale() -> f32 {
+    1.30
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for EngineSettings {
@@ -44,6 +64,9 @@ impl Default for EngineSettings {
             touch_speed: 7.0,
             offset_a_ms: 0.0,
             offset_b_ms: 0.0,
+            slide_offset_ms: 0.0,
+            slide_hit_scale: 1.30,
+            show_outer_buttons: true,
             auto_play: false,
             h_mirror: false,
             v_mirror: false,
@@ -136,6 +159,7 @@ pub struct RenderNote {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlidePathExport {
     pub id: u32,
+    pub is_wifi: bool,
     pub points: Vec<f32>,
     pub wifi_left: Vec<f32>,
     pub wifi_right: Vec<f32>,
@@ -272,8 +296,10 @@ impl GameEngine {
                         wifi_right.push(p.y);
                     }
                 }
+                let is_wifi = path.wifi_side_lanes.is_some();
                 out.push(SlidePathExport {
                     id: note.id,
+                    is_wifi,
                     points,
                     wifi_left,
                     wifi_right,
@@ -328,7 +354,8 @@ impl GameEngine {
     /// Advances simulation by one frame.
     /// - `song_time`: current audio clock in seconds
     /// - `dt`: frame delta time in seconds
-    /// - `touch_xy`: flat `[x0, y0, x1, y1, ...]` normalized touch coordinates
+    /// - `touch_data`: either legacy `[x, y, ...]` (stride 2) OR rich coalesced finger segments
+    ///   `[prev_x, prev_y, curr_x, curr_y, just_pressed_flag, ...]` (stride 5, passed via `step_rich`)
     /// - `key_button_mask`: 8-bit mask for keyboard button presses (bit 0 = button 1 .. bit 7 = button 8)
     pub fn step(
         &mut self,
@@ -337,28 +364,109 @@ impl GameEngine {
         touch_xy: &[f32],
         key_button_mask: u8,
     ) -> FrameSnapshot {
+        // Adapt legacy [x, y] pairs to stride-5 segments with just_pressed=1 for backwards compatibility
+        let mut rich = Vec::with_capacity((touch_xy.len() / 2) * 5);
+        for chunk in touch_xy.chunks_exact(2) {
+            rich.push(chunk[0]);
+            rich.push(chunk[1]);
+            rich.push(chunk[0]);
+            rich.push(chunk[1]);
+            rich.push(1.0);
+        }
+        self.step_rich(song_time, dt, &rich, key_button_mask)
+    }
+
+    /// Rich frame stepper with coalesced multi-touch sweep segments:
+    /// `touch_segments`: flat `[x0, y0, x1, y1, just_pressed, ...]` (5 floats per active/swept touch segment).
+    /// Cleanly separates:
+    /// - Outer physical bezel buttons (`r >= 1.05`): trigger Buttons 1-8 ONLY (never inner A/D touch!)
+    /// - Inner capacitive screen (`r < 1.08`): triggers 33 ITO sensors + Slides; fresh taps (`just_pressed`)
+    ///   in the outer A-ring (`0.58 <= r < 1.08`) also trigger Buttons 1-8, while dragging across the screen
+    ///   during Slides NEVER fires accidental button rising edges!
+    pub fn step_rich(
+        &mut self,
+        song_time: f64,
+        dt: f64,
+        touch_segments: &[f32],
+        key_button_mask: u8,
+    ) -> FrameSnapshot {
         let dt = dt.clamp(0.0, 0.1);
         let visual_time = song_time + self.settings.offset_a_ms * 0.001;
         let judge_time = visual_time + self.settings.offset_b_ms * 0.001;
 
-        // Build current sensor/button bitmask + finger point list
-        let mut points: Vec<Point2> = Vec::with_capacity(touch_xy.len() / 2);
-        let mut mask: u64 = 0;
-        for chunk in touch_xy.chunks_exact(2) {
-            let x = chunk[0];
-            let y = chunk[1];
-            points.push(Point2::new(x, y));
-            mask |= hit_test_point(x, y, 0.085);
-        }
-        // Merge keyboard buttons (bits 33..41) AND also activate corresponding A-sensors (bits 0..8)
-        for b in 0..8u8 {
-            if (key_button_mask & (1u8 << b)) != 0 {
-                mask |= 1u64 << (33 + b);
-                mask |= 1u64 << b;
+        let mut segments: Vec<(Point2, Point2)> = Vec::with_capacity(touch_segments.len() / 5);
+        let mut sensor_mask: u64 = 0; // bits 0..33: ITO capacitive touch sensors
+        let mut hold_btn_mask: u8 = 0; // bits 0..8: currently held buttons (outer pad OR inner A-ring)
+        let mut tap_btn_trigger: u8 = 0; // bits 0..8: deliberate button rising triggers this frame
+        let mut outer_btn_curr: u8 = 0; // bits 0..8: fingers currently on outer physical bezel buttons
+
+        let outer_min_r = if self.settings.show_outer_buttons { 1.06 } else { 1.02 };
+
+        for chunk in touch_segments.chunks_exact(5) {
+            let p0 = Point2::new(chunk[0], chunk[1]);
+            let p1 = Point2::new(chunk[2], chunk[3]);
+            let just_pressed = chunk[4] > 0.5;
+            segments.push((p0, p1));
+
+            let r1 = p1.x.hypot(p1.y);
+
+            // 1. Inner-screen capacitive ITO sensors (strictly r <= 1.08, zero bleed from outer bezel!)
+            if r1 <= 1.08 {
+                sensor_mask |= hit_test_inner_sensors(p1.x, p1.y, 0.09);
+            }
+            // Also sample midpoint of fast sweep so fast Touch slides never tunnel past a sensor!
+            let mid = p0.lerp(p1, 0.5);
+            if mid.x.hypot(mid.y) <= 1.08 {
+                sensor_mask |= hit_test_inner_sensors(mid.x, mid.y, 0.08);
+            }
+
+            // 2. Outer physical bezel buttons (r in [outer_min_r, 2.25]):
+            //    Deliberate outer button press/slide triggers Button 1-8 ONLY (no inner touch bleed!)
+            if let Some(btn) = button_sector_at(p1.x, p1.y, outer_min_r, 2.25) {
+                outer_btn_curr |= 1u8 << btn;
+                hold_btn_mask |= 1u8 << btn;
+                if just_pressed {
+                    tap_btn_trigger |= 1u8 << btn;
+                } else {
+                    // Sliding from one physical outer button to an adjacent outer button triggers it too
+                    let prev_btn = button_sector_at(p0.x, p0.y, outer_min_r, 2.25);
+                    if prev_btn != Some(btn) {
+                        tap_btn_trigger |= 1u8 << btn;
+                    }
+                }
+            } else if let Some(btn) = button_sector_at(p1.x, p1.y, 0.55, outer_min_r) {
+                // 3. Inner screen A-ring (0.55..outer_min_r):
+                //    - Fresh tap (`just_pressed`) triggers Button 1-8 (screen-tap play style!)
+                //    - Holding finger here keeps active Hold notes alive
+                //    - Dragging across A-ring during a Slide does NOT trigger tap_btn_trigger (no accidental Tap eating!)
+                hold_btn_mask |= 1u8 << btn;
+                if just_pressed {
+                    tap_btn_trigger |= 1u8 << btn;
+                }
             }
         }
 
-        let rising_mask = mask & !self.prev_mask;
+        // Merge keyboard buttons (rising edge via prev_mask bits 33..41)
+        let prev_btn_mask = ((self.prev_mask >> 33) & 0xFF) as u8;
+        let key_rising = key_button_mask & !prev_btn_mask;
+        tap_btn_trigger |= key_rising;
+        hold_btn_mask |= key_button_mask;
+        for b in 0..8u8 {
+            if (key_button_mask & (1u8 << b)) != 0 {
+                sensor_mask |= 1u64 << b;
+            }
+        }
+
+        // Also allow outer-button rising edge if a finger entered outer bezel from outside
+        let prev_outer = ((self.prev_mask >> 41) & 0xFF) as u8;
+        tap_btn_trigger |= outer_btn_curr & !prev_outer;
+
+        let mask: u64 = (sensor_mask & 0x1_FFFF_FFFF)
+            | ((hold_btn_mask as u64) << 33)
+            | ((outer_btn_curr as u64) << 41);
+
+        let rising_sensor_mask = (sensor_mask & 0x1_FFFF_FFFF) & !(self.prev_mask & 0x1_FFFF_FFFF);
+        let rising_mask: u64 = rising_sensor_mask | ((tap_btn_trigger as u64) << 33);
         self.curr_mask = mask;
 
         let mut sounds: Vec<SoundEvent> = Vec::new();
@@ -382,7 +490,7 @@ impl GameEngine {
         if self.settings.auto_play {
             self.step_autoplay(judge_time, dt, &mut sounds);
         } else {
-            self.step_interactive(judge_time, dt, rising_mask, mask, &points, &mut sounds);
+            self.step_interactive(judge_time, dt, rising_mask, mask, &segments, &mut sounds);
         }
 
         self.prev_mask = mask;
@@ -398,9 +506,9 @@ impl GameEngine {
             time: visual_time,
             duration: self.chart.duration,
             finished,
-            active_sensor_mask_lo: (mask & 0xFFFF_FFFF) as u32,
-            active_sensor_mask_hi: ((mask >> 32) & 0xFFFF_FFFF) as u32,
-            active_button_mask: ((mask >> 33) & 0xFF) as u8,
+            active_sensor_mask_lo: (sensor_mask & 0xFFFF_FFFF) as u32,
+            active_sensor_mask_hi: ((sensor_mask >> 32) & 0x1) as u32,
+            active_button_mask: hold_btn_mask,
             score: self.score.snapshot(),
             notes: render_notes,
             effects: self.effects.clone(),
@@ -494,7 +602,7 @@ impl GameEngine {
         dt: f64,
         rising_mask: u64,
         curr_mask: u64,
-        finger_points: &[Point2],
+        finger_segments: &[(Point2, Point2)],
         sounds: &mut Vec<SoundEvent>,
     ) {
         // 1. Handle rising-edge presses for outer buttons 0..8 (Tap / Hold Head)
@@ -648,8 +756,8 @@ impl GameEngine {
                         }
                     }
                     NoteKind::Slide => {
-                        // A slide becomes interactive slightly before its travel starts
-                        let allow_start = note.time + (note.slide_delay * 0.45).min(note.slide_delay);
+                        // AstroDX / Arcade immediate slide arming: interactive right from star tap arrival!
+                        let allow_start = note.time - 0.12;
                         if now >= allow_start {
                             self.states[i] = NoteRuntime::ActiveSlide {
                                 cleared_checkpoints: 0,
@@ -728,17 +836,61 @@ impl GameEngine {
                     if let Some(path) = &note.slide_path {
                         let total_cp = path.checkpoints.len();
                         let prev_cleared = *cleared_checkpoints;
+                        let is_wifi = path.wifi_side_lanes.is_some();
 
-                        // Check if any active finger hits the next checkpoint (or skips 1 ahead, matching arcade!)
-                        let radius_sq = 0.28f32 * 0.28f32;
+                        // AstroDX-style expanded hit zone + continuous swept-segment anti-tunneling!
+                        // WiFi fans get extra lateral generosity since the fan spans 3 buttons.
+                        let hit_scale = self.settings.slide_hit_scale.clamp(0.9, 1.8);
+                        let base_r = if is_wifi { 0.44f32 } else { 0.35f32 };
+                        let radius_sq = (base_r * hit_scale).powi(2);
+
                         let mut advanced = true;
                         while advanced && *cleared_checkpoints < total_cp {
                             advanced = false;
-                            let lookahead_end = (*cleared_checkpoints + 2).min(total_cp);
-                            for cp_idx in *cleared_checkpoints..lookahead_end {
+                            // AstroDX Skip-Zone (跳区) mechanism:
+                            // - At start (cleared == 0): can catch cp[0], cp[1], or cp[2] (never jump straight to end!)
+                            // - Mid-slide: allow skipping up to 2 intermediate checkpoints (`lookahead = 3`),
+                            //   with guard so early checkpoints cannot prematurely skip straight to final target on long curves.
+                            let max_jump = if *cleared_checkpoints == 0 {
+                                3.min(total_cp.saturating_sub(1).max(1))
+                            } else if total_cp >= 6 {
+                                3
+                            } else {
+                                2
+                            };
+                            let lookahead_end = (*cleared_checkpoints + max_jump).min(total_cp);
+
+                            // Check furthest eligible checkpoint first so fast sweeps skip smoothly
+                            for cp_idx in (*cleared_checkpoints..lookahead_end).rev() {
+                                // Prevent jumping directly to final checkpoint from very start on multi-segment slides
+                                if cp_idx + 1 == total_cp
+                                    && total_cp >= 5
+                                    && *cleared_checkpoints < total_cp.saturating_sub(3)
+                                {
+                                    continue;
+                                }
                                 let cp = path.checkpoints[cp_idx];
-                                let hit = finger_points.iter().any(|fp| fp.dist_sq(cp) <= radius_sq);
-                                if hit {
+                                let hit_by_seg = finger_segments
+                                    .iter()
+                                    .any(|&(a, b)| dist_point_to_segment_sq(cp, a, b) <= radius_sq);
+
+                                // Also check nearest ITO sensor for AstroDX sensor-based slide hit!
+                                let hit_by_sensor = if !hit_by_seg {
+                                    let mut best_s = 16u8;
+                                    let mut best_d2 = f32::MAX;
+                                    for s in 0..SENSOR_COUNT as u8 {
+                                        let d2 = cp.dist_sq(sensor_pos(s));
+                                        if d2 < best_d2 {
+                                            best_d2 = d2;
+                                            best_s = s;
+                                        }
+                                    }
+                                    best_d2 <= 0.14 && (curr_mask & (1u64 << best_s)) != 0
+                                } else {
+                                    false
+                                };
+
+                                if hit_by_seg || hit_by_sensor {
                                     *cleared_checkpoints = cp_idx + 1;
                                     advanced = true;
                                     break;
@@ -757,10 +909,10 @@ impl GameEngine {
                         // Completed all checkpoints!
                         if *cleared_checkpoints >= total_cp {
                             let delta = now - slide_end;
-                            // Wait: in arcade maimai DX, if you finish a slide very early, it's Fast Great/Good
                             let (j, fl) = judge_slide(delta, note.is_ex);
                             let final_j = if j == Judgment::Miss {
-                                Judgment::Good // Finished way too early still awards Fast Good!
+                                // Finished very early still awards Fast Good (never Miss a completed slide!)
+                                Judgment::Good
                             } else {
                                 j
                             };
@@ -772,7 +924,7 @@ impl GameEngine {
                         if now > slide_end + SLIDE_GOOD_WINDOW {
                             let progress_ratio =
                                 (*cleared_checkpoints as f64) / (total_cp.max(1) as f64);
-                            let (j, fl) = if progress_ratio >= 0.75 {
+                            let (j, fl) = if progress_ratio >= 0.72 {
                                 (Judgment::Good, FastLate::Late)
                             } else {
                                 (Judgment::Miss, FastLate::Late)
@@ -966,19 +1118,26 @@ impl GameEngine {
                     });
                 }
                 NoteKind::Slide => {
+                    // Apply user-configurable Slide visual display timing offset (`slide_offset_ms`, -300..+300ms)
+                    let slide_vis_now = now - self.settings.slide_offset_ms * 0.001;
                     let appear_time = note.time - ring_app * 1.15;
                     let slide_start = note.time + note.slide_delay;
                     let slide_end = slide_start + note.slide_duration;
-                    if now < appear_time || now > slide_end + SLIDE_GOOD_WINDOW + 0.05 {
+                    if slide_vis_now < appear_time && now < appear_time {
                         continue;
                     }
-                    let slide_alpha = ((now - appear_time) / (ring_app * 0.55)).clamp(0.0, 1.0) as f32;
-                    let slide_star_u = if now < note.time {
+                    if now > slide_end + SLIDE_GOOD_WINDOW + 0.05 {
+                        continue;
+                    }
+                    let slide_alpha =
+                        ((slide_vis_now - appear_time) / (ring_app * 0.55)).clamp(0.0, 1.0) as f32;
+                    let slide_star_u = if slide_vis_now < note.time {
                         -1.0f32 // star tap hasn't arrived yet
-                    } else if now < slide_start {
+                    } else if slide_vis_now < slide_start {
                         0.0f32 // resting at start position waiting for delay
                     } else {
-                        ((now - slide_start) / note.slide_duration.max(0.01)).clamp(0.0, 1.0) as f32
+                        ((slide_vis_now - slide_start) / note.slide_duration.max(0.01))
+                            .clamp(0.0, 1.0) as f32
                     };
 
                     let mut star_x = 0.0f32;

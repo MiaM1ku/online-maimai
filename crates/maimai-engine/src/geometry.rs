@@ -196,52 +196,93 @@ pub fn sensor_pos(sensor: u8) -> Point2 {
     }
 }
 
-/// Returns a bitmask of sensors (bits 0..33) and buttons (bits 33..41) touched by a finger
-/// at normalized coordinates `(x, y)` with capacitive contact radius `finger_radius`.
-pub fn hit_test_point(x: f32, y: f32, finger_radius: f32) -> u64 {
+/// Squared distance from point `p` to line segment `[a, b]`.
+pub fn dist_point_to_segment_sq(p: Point2, a: Point2, b: Point2) -> f32 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let ab_len_sq = abx * abx + aby * aby;
+    if ab_len_sq <= 1e-8 {
+        return p.dist_sq(a);
+    }
+    let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / ab_len_sq).clamp(0.0, 1.0);
+    let proj = Point2::new(a.x + abx * t, a.y + aby * t);
+    p.dist_sq(proj)
+}
+
+/// Evaluates inner-screen ITO capacitive sensors (bits 0..33) for a finger at `(x, y)`.
+/// Strictly bounded to the inner glass screen (`r <= 1.08`), so pressing physical outer bezel
+/// buttons (`r >= 1.12`) never accidentally triggers inner `A`/`D` Touch notes!
+pub fn hit_test_inner_sensors(x: f32, y: f32, finger_radius: f32) -> u64 {
     let r = x.hypot(y);
-    if r > 2.15 {
+    if r > 1.08 {
         return 0;
     }
 
     let mut mask: u64 = 0;
 
-    // 1. Primary nearest touch sensor inside the screen
-    if r <= 1.22 {
-        let mut best_sensor = 16u8;
-        let mut best_d2 = f32::MAX;
-        for s in 0..SENSOR_COUNT as u8 {
-            let p = sensor_pos(s);
-            let d2 = (x - p.x).powi(2) + (y - p.y).powi(2);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_sensor = s;
+    // 1. Primary exact geometric sector matching the drawn 33 ITO polygons:
+    if r <= 0.27 {
+        mask |= 1u64 << 16; // C
+    } else if r <= 0.62 {
+        let cw = (y.atan2(x) + FRAC_PI_2).rem_euclid(TAU);
+        let b_idx = ((cw / FRAC_PI_4).floor() as u8) % 8;
+        mask |= 1u64 << (8 + b_idx); // B1..B8
+        // Check E1..E8 diamonds near r ~ 0.62 between buttons
+        if r >= 0.49 {
+            let e_idx = (((cw + FRAC_PI_4 * 0.5).rem_euclid(TAU) / FRAC_PI_4).floor() as u8) % 8;
+            let ep = sensor_pos(25 + e_idx);
+            if (x - ep.x).powi(2) + (y - ep.y).powi(2) <= (0.14 + finger_radius).powi(2) {
+                mask |= 1u64 << (25 + e_idx);
             }
         }
-        mask |= 1u64 << best_sensor;
-
-        // Also activate sensors within physical finger contact radius (capacitive spread)
-        let r_sensor = (0.15 + finger_radius).powi(2);
-        let r_center = (0.22 + finger_radius).powi(2);
-        for s in 0..SENSOR_COUNT as u8 {
-            let p = sensor_pos(s);
-            let d2 = (x - p.x).powi(2) + (y - p.y).powi(2);
-            let thresh = if s == 16 { r_center } else { r_sensor };
-            if d2 <= thresh {
-                mask |= 1u64 << s;
-            }
+    } else {
+        // Outer screen ring (0.62..1.08): A1..A8 sectors + D1..D8 boundary wedges
+        let cw = (y.atan2(x) + FRAC_PI_2).rem_euclid(TAU);
+        let sector_f = cw / FRAC_PI_4;
+        let a_idx = (sector_f.floor() as u8) % 8;
+        let frac = sector_f - sector_f.floor(); // 0..1 within the 45 deg button sector
+        // Narrow wedge near sector boundary (< 0.17 or > 0.83) activates D-sensor between buttons
+        if frac < 0.17 {
+            mask |= 1u64 << (17 + a_idx); // D1..D8
+        } else if frac > 0.83 {
+            mask |= 1u64 << (17 + ((a_idx + 1) % 8));
+        } else {
+            mask |= 1u64 << a_idx; // A1..A8
         }
     }
 
-    // 2. Outer ring buttons 0..8 (bits 33..41):
-    // Generous arcade hit zone covering the outer A-ring, raised physical bezel buttons,
-    // AND outer screen margin (r in 0.56..2.10) so phone/tablet taps never miss in dead zones!
-    if r >= 0.56 && r <= 2.10 {
-        let cw = (y.atan2(x) + FRAC_PI_2).rem_euclid(TAU);
-        let btn = ((cw / FRAC_PI_4).floor() as u8) % 8;
+    // 2. Capacitive finger-contact spread across immediately adjacent sensors
+    let r_sensor = (0.13 + finger_radius).powi(2);
+    let r_center = (0.23 + finger_radius).powi(2);
+    for s in 0..SENSOR_COUNT as u8 {
+        let p = sensor_pos(s);
+        let d2 = (x - p.x).powi(2) + (y - p.y).powi(2);
+        let thresh = if s == 16 { r_center } else { r_sensor };
+        if d2 <= thresh {
+            mask |= 1u64 << s;
+        }
+    }
+
+    mask
+}
+
+/// Evaluates which outer button sector `0..8` a point `(x, y)` lies in, returning `Some(btn)`
+/// when `r` is in `[min_r, max_r]`.
+pub fn button_sector_at(x: f32, y: f32, min_r: f32, max_r: f32) -> Option<u8> {
+    let r = x.hypot(y);
+    if r < min_r || r > max_r {
+        return None;
+    }
+    let cw = (y.atan2(x) + FRAC_PI_2).rem_euclid(TAU);
+    Some(((cw / FRAC_PI_4).floor() as u8) % 8)
+}
+
+/// Combined legacy helper (used in unit tests): evaluates inner sensors + outer button bitmask.
+pub fn hit_test_point(x: f32, y: f32, finger_radius: f32) -> u64 {
+    let mut mask = hit_test_inner_sensors(x, y, finger_radius);
+    if let Some(btn) = button_sector_at(x, y, 0.56, 2.25) {
         mask |= 1u64 << (33 + btn);
     }
-
     mask
 }
 

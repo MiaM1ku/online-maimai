@@ -368,6 +368,16 @@
             <span id="valPlaybackSpeed" class="setting-val">1.00x</span>
           </div>
           <div class="setting-row">
+            <label>星星显示延迟 (Slide Timing)</label>
+            <input id="setSlideOffset" type="range" min="-300" max="300" step="30" />
+            <span id="valSlideOffset" class="setting-val">0.0</span>
+          </div>
+          <div class="setting-row">
+            <label>星星判区放大 (AstroDX 判区)</label>
+            <input id="setSlideHitScale" type="range" min="1.0" max="1.6" step="0.05" />
+            <span id="valSlideHitScale" class="setting-val">1.30x</span>
+          </div>
+          <div class="setting-row">
             <label>Timing A 视觉/音画偏移 (ms)</label>
             <input id="setOffsetA" type="number" step="5" min="-300" max="300" class="num-input" />
             <span class="setting-val">ms</span>
@@ -411,6 +421,7 @@
             <label class="toggle-item"><input id="setAutoPlay" type="checkbox" /> AutoPlay 看谱</label>
             <label class="toggle-item"><input id="setHMirror" type="checkbox" /> 水平镜像 (H-Mirror)</label>
             <label class="toggle-item"><input id="setVMirror" type="checkbox" /> 垂直镜像 (V-Mirror)</label>
+            <label class="toggle-item"><input id="setShowOuterButtons" type="checkbox" /> 显示实体外键 (关闭为纯内屏)</label>
             <label class="toggle-item"><input id="setShowSensors" type="checkbox" /> 显示 34 触控分区</label>
             <label class="toggle-item"><input id="setShowFastLate" type="checkbox" /> 显示 FAST / LATE</label>
             <label class="toggle-item"><input id="setShowTouchPts" type="checkbox" /> 显示触控落点</label>

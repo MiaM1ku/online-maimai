@@ -10,6 +10,7 @@ export const wasmmaiengine_new: () => number;
 export const wasmmaiengine_seek: (a: number, b: number) => void;
 export const wasmmaiengine_select_difficulty: (a: number, b: number) => [number, number, number, number];
 export const wasmmaiengine_step: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+export const wasmmaiengine_step_rich: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const wasmmaiengine_update_settings: (a: number, b: number, c: number) => [number, number];
 export const __wbindgen_export_0: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;

@@ -1,18 +1,12 @@
 import type { MaiRenderer, TouchVisualPoint } from './renderer';
 
 /**
- * Keyboard layout mirroring the 8-button maimai octagon around `S`:
- *   Q (8)   E (1)
- * A (7)       D (2)
- * Z (6)       C (3)
- *   W (5)? Wait: let's map cleanly:
- *   W = 8, E = 1, D = 2, C = 3, X = 4, Z = 5, A = 6, Q = 7
- *   Wait: check octagon visually:
+ * Keyboard layout mirroring the 8-button maimai octagon:
  *      [W:8] [E:1]
  *    [Q:7]     [D:2]
  *    [A:6]     [C:3]
  *      [Z:5] [X:4]
- *   AND digits `1`..`8` also map directly to buttons 1..8!
+ *   AND digits `1`..`8` map directly to buttons 1..8!
  */
 const KEY_TO_BUTTON: Record<string, number> = {
   KeyE: 0,
@@ -33,15 +27,25 @@ const KEY_TO_BUTTON: Record<string, number> = {
   Digit8: 7,
 };
 
+interface ActivePointer {
+  x: number;
+  y: number;
+  emittedThisFrame: boolean;
+}
+
 /**
- * Low-latency Multi-Touch (Pointer Events) + Keyboard Input Manager.
- * Supports 10+ simultaneous fingers on iPadOS, Android tablets/phones, and touchscreens,
- * with zero scroll/zoom interference and smooth slide tracking.
+ * Low-latency Multi-Touch (Coalesced Pointer Events) + Keyboard Input Manager.
+ * - Preserves EVERY intermediate `getCoalescedEvents()` sweep segment `[x0, y0, x1, y1, justPressed]`
+ *   so fast slides never tunnel past checkpoints!
+ * - Preserves sub-frame quick taps (pointerdown + pointerup within one frame) so fast trills never drop!
+ * - Cleanly distinguishes fresh taps (`justPressed = 1`) from continuous drags (`justPressed = 0`)
+ *   so sliding across the inner screen never accidentally eats outer button Taps.
  */
 export class MaiInputManager {
   private canvas: HTMLCanvasElement;
   private renderer: MaiRenderer;
-  private activePointers = new Map<number, { x: number; y: number }>();
+  private activePointers = new Map<number, ActivePointer>();
+  private pendingSegments: number[] = [];
   private keyMask = 0;
   public isTouchDevice = false;
 
@@ -67,21 +71,37 @@ export class MaiInputManager {
         // ignore synthetic pointers
       }
       const pt = this.renderer.clientToNormalized(e.clientX, e.clientY);
-      this.activePointers.set(e.pointerId, pt);
+      this.activePointers.set(e.pointerId, { x: pt.x, y: pt.y, emittedThisFrame: true });
+      // Queue fresh press immediately so even a sub-frame tap is never lost!
+      this.pendingSegments.push(pt.x, pt.y, pt.x, pt.y, 1);
     };
 
     const onMove = (e: PointerEvent) => {
-      if (!this.activePointers.has(e.pointerId)) return;
+      const cur = this.activePointers.get(e.pointerId);
+      if (!cur) return;
       e.preventDefault();
-      // Use coalesced events if available for ultra-smooth fast slides!
-      const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
-      const latest = list.length > 0 ? list[list.length - 1] : e;
-      const pt = this.renderer.clientToNormalized(latest.clientX, latest.clientY);
-      this.activePointers.set(e.pointerId, pt);
+      const list =
+        typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+      const events = list.length > 0 ? list : [e];
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        const next = this.renderer.clientToNormalized(ev.clientX, ev.clientY);
+        this.pendingSegments.push(cur.x, cur.y, next.x, next.y, 0);
+        cur.x = next.x;
+        cur.y = next.y;
+        cur.emittedThisFrame = true;
+      }
     };
 
     const onUp = (e: PointerEvent) => {
-      this.activePointers.delete(e.pointerId);
+      const cur = this.activePointers.get(e.pointerId);
+      if (cur) {
+        const endPt = this.renderer.clientToNormalized(e.clientX, e.clientY);
+        if (Math.hypot(endPt.x - cur.x, endPt.y - cur.y) > 0.01) {
+          this.pendingSegments.push(cur.x, cur.y, endPt.x, endPt.y, 0);
+        }
+        this.activePointers.delete(e.pointerId);
+      }
     };
 
     c.addEventListener('pointerdown', onDown, { passive: false });
@@ -94,7 +114,6 @@ export class MaiInputManager {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('keydown', (e) => {
-      // Ignore keyboard when typing inside an input/textarea
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const btn = KEY_TO_BUTTON[e.code];
@@ -112,17 +131,24 @@ export class MaiInputManager {
 
     window.addEventListener('blur', () => {
       this.activePointers.clear();
+      this.pendingSegments.length = 0;
       this.keyMask = 0;
     });
   }
 
-  public getFlatTouchXY(): Float32Array {
-    const out = new Float32Array(this.activePointers.size * 2);
-    let idx = 0;
-    for (const pt of this.activePointers.values()) {
-      out[idx++] = pt.x;
-      out[idx++] = pt.y;
+  /**
+   * Consumes all coalesced touch segments since the previous frame PLUS stationary entries
+   * for any currently held fingers, returning flat `[x0, y0, x1, y1, justPressed, ...]`.
+   */
+  public consumeTouchSegments(): Float32Array {
+    for (const ptr of this.activePointers.values()) {
+      if (!ptr.emittedThisFrame) {
+        this.pendingSegments.push(ptr.x, ptr.y, ptr.x, ptr.y, 0);
+      }
+      ptr.emittedThisFrame = false;
     }
+    const out = new Float32Array(this.pendingSegments);
+    this.pendingSegments.length = 0;
     return out;
   }
 
