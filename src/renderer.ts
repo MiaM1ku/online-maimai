@@ -141,6 +141,7 @@ export class MaiRenderer {
   private touchBuf: RenderNote[] = [];
   private tapsBuf: RenderNote[] = [];
   private doubleStarKeys = new Set<string>();
+  private slideHeadCounts = new Map<string, number>();
 
   public centerX = 0;
   public centerY = 0;
@@ -155,7 +156,9 @@ export class MaiRenderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    // IMPORTANT: Keep double-buffered compositor sync (`desynchronized: false`) so hardware
+    // `<video>` BGA frames never tear/flash above notes on 90-120Hz mobile displays!
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Could not initialize Canvas2D context');
     this.ctx = ctx;
 
@@ -496,17 +499,16 @@ export class MaiRenderer {
       this.touchBuf.length = 0;
       this.tapsBuf.length = 0;
       this.doubleStarKeys.clear();
+      this.slideHeadCounts.clear();
 
       // Track multi-slide stars sharing the same `(time, button)` to show official double-star sprite!
-      const slideHeadCounts = new Map<string, number>();
-
       for (let i = 0; i < snap.notes.length; i++) {
         const n = snap.notes[i];
         if (n.kind === 'Slide') {
           this.slidesBuf.push(n);
           const k = `${n.button}:${Math.round(n.time * 200)}`;
-          const c = (slideHeadCounts.get(k) ?? 0) + 1;
-          slideHeadCounts.set(k, c);
+          const c = (this.slideHeadCounts.get(k) ?? 0) + 1;
+          this.slideHeadCounts.set(k, c);
           if (c >= 2) this.doubleStarKeys.add(k);
         } else if (n.kind === 'Hold') {
           this.holdsBuf.push(n);

@@ -68,6 +68,7 @@ class MaiTouchApp {
   private pendingAudioFile: File | null = null;
 
   private lastRafTime = 0;
+  private lastBgaSyncMs = 0;
   private isSeeking = false;
   private lastHudRank = '';
   private lastHudAch = '';
@@ -537,29 +538,52 @@ class MaiTouchApp {
     this.renderer.setBgaVideo(null);
   }
 
-  private syncBgaVideo(songTime: number, playing: boolean): void {
+  private syncBgaVideo(songTime: number, playing: boolean, force = false): void {
     const vid = this.bgaVideo;
     if (!vid || !this.settings.show_bga) {
       if (vid && !vid.paused) vid.pause();
       return;
     }
-    if (Math.abs(vid.playbackRate - this.settings.playback_speed) > 0.01) {
-      vid.playbackRate = this.settings.playback_speed;
+
+    const nowMs = performance.now();
+    if (!force && playing && nowMs - this.lastBgaSyncMs < 250) {
+      return;
     }
+    this.lastBgaSyncMs = nowMs;
+
+    const baseRate = this.settings.playback_speed;
     if (playing) {
       if (vid.paused && vid.readyState >= 2) {
         void vid.play().catch(() => {});
       }
-      if (vid.readyState >= 2 && Math.abs(vid.currentTime - songTime) > 0.14) {
-        try {
-          vid.currentTime = Math.max(0, songTime);
-        } catch {
-          // ignore seek before metadata
+      if (vid.readyState >= 2) {
+        const drift = vid.currentTime - songTime;
+        if (force || Math.abs(drift) > 0.55) {
+          // Hard seek only on explicit seeks / A-B loop / large drift (avoids decode stalls!)
+          try {
+            vid.currentTime = Math.max(0, songTime);
+          } catch {
+            // ignore seek before metadata
+          }
+          if (Math.abs(vid.playbackRate - baseRate) > 0.005) {
+            vid.playbackRate = baseRate;
+          }
+        } else if (Math.abs(drift) > 0.08) {
+          // Smoothly nudge video playbackRate to stay synced without dropping frames
+          const targetRate = Math.max(0.25, Math.min(2.0, baseRate * (drift > 0 ? 0.96 : 1.04)));
+          if (Math.abs(vid.playbackRate - targetRate) > 0.005) {
+            vid.playbackRate = targetRate;
+          }
+        } else if (Math.abs(vid.playbackRate - baseRate) > 0.005) {
+          vid.playbackRate = baseRate;
         }
       }
     } else {
       if (!vid.paused) vid.pause();
-      if (vid.readyState >= 2 && Math.abs(vid.currentTime - songTime) > 0.08) {
+      if (Math.abs(vid.playbackRate - baseRate) > 0.005) {
+        vid.playbackRate = baseRate;
+      }
+      if (vid.readyState >= 2 && (force || Math.abs(vid.currentTime - songTime) > 0.12)) {
         try {
           vid.currentTime = Math.max(0, songTime);
         } catch {
@@ -579,14 +603,14 @@ class MaiTouchApp {
       return;
     }
     this.audio.play(cur);
-    this.syncBgaVideo(cur, true);
+    this.syncBgaVideo(cur, true, true);
     this.updateOverlay(false);
     byId('btnPlayPause').textContent = '⏸ 暂停';
   }
 
   private pausePlayback(): void {
     this.audio.pause();
-    this.syncBgaVideo(this.audio.getCurrentTime(), false);
+    this.syncBgaVideo(this.audio.getCurrentTime(), false, true);
     byId('btnPlayPause').textContent = '▶ 播放';
     this.updateOverlay(true, '已暂停 · 点击继续');
   }
@@ -596,7 +620,7 @@ class MaiTouchApp {
     const startAt = this.loopA ?? 0;
     this.engine.seek(startAt);
     this.audio.play(startAt);
-    this.syncBgaVideo(startAt, true);
+    this.syncBgaVideo(startAt, true, true);
     this.updateOverlay(false);
     byId('btnPlayPause').textContent = '⏸ 暂停';
     void this.requestWakeLock();
@@ -668,6 +692,7 @@ class MaiTouchApp {
           songTime = this.loopA;
           this.engine.seek(this.loopA);
           this.audio.play(this.loopA);
+          this.syncBgaVideo(this.loopA, true, true);
         }
       }
 
@@ -1045,6 +1070,7 @@ class MaiTouchApp {
       this.resultShownForRun = false;
       this.engine.seek(t);
       this.audio.seek(t);
+      this.syncBgaVideo(t, this.audio.getIsPlaying(), true);
       this.stepOnceAt(t);
     });
 
