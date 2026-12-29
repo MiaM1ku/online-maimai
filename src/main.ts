@@ -313,8 +313,11 @@ class MaiTouchApp {
     if (rawHtml) {
       html = rawHtml;
     } else {
-      const parts: string[] = [];
-      if (extraText) {
+      const parts: string[] = [
+        `<a class="dx-footer-link" href="https://MiaM1ku.cn" target="_blank" rel="noopener noreferrer">MiaM1ku.cn</a>`,
+        `<a class="dx-footer-link" href="https://github.com/MiaM1ku/online-maimai" target="_blank" rel="noopener noreferrer">GitHub</a>`,
+      ];
+      if (extraText && extraText.toLowerCase() !== 'miam1ku' && extraText.toLowerCase() !== 'miam1ku.cn') {
         parts.push(`<span>${extraText}</span>`);
       }
       if (icpText) {
@@ -336,6 +339,9 @@ class MaiTouchApp {
       if (html) {
         el.innerHTML = html;
         el.classList.remove('hidden');
+        if (id === 'dxSplashFooter') {
+          el.addEventListener('click', (e) => e.stopPropagation());
+        }
       } else {
         el.classList.add('hidden');
       }

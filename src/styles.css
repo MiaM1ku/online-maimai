@@ -2107,6 +2107,63 @@ textarea {
   letter-spacing: 0.08em;
 }
 
+.about-links-card {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--glass-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.about-links-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.about-links-meta strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.about-links-meta span {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.about-links-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 100px;
+  background: #ffffff;
+  border: 1px solid var(--glass-border-strong);
+  color: var(--text);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  transition: border-color 0.18s, color 0.18s, transform 0.14s var(--ease);
+}
+
+.about-link-btn:hover {
+  border-color: var(--accent);
+  color: #0284c7;
+  transform: translateY(-1px);
+}
+
 /* Result Screen */
 .result-hero {
   display: flex;
