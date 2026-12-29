@@ -181,6 +181,7 @@
       </div>
 
       <div class="top-actions">
+        <button id="btnCollapseHud" class="btn-icon" type="button" title="收纳上下工具栏（专注模式）">专注</button>
         <button id="btnLibrary" class="btn-icon" type="button" title="曲库与导入">曲库</button>
         <button id="btnSettings" class="btn-icon" type="button" title="谱面与判定设置">设置</button>
         <button id="btnFullscreen" class="btn-icon" type="button" title="全屏模式">全屏</button>
@@ -190,7 +191,32 @@
 
     <!-- Main Full-Touch Circular Playfield -->
     <main class="stage-wrap">
+      <!-- Hardware-composited circular BGA layer underneath transparent play canvas (zero Canvas2D video blit!) -->
+      <div id="stageBgaCircle" class="stage-bga-circle" aria-hidden="true">
+        <img id="stageBgImage" class="stage-bga-media hidden" alt="" />
+        <video
+          id="stageBgaVideo"
+          class="stage-bga-media hidden"
+          muted
+          playsinline
+          webkit-playsinline
+          x5-playsinline
+          x5-video-player-type="h5"
+          disablepictureinpicture
+          disableremoteplayback
+          preload="auto"
+          crossorigin="anonymous"
+        ></video>
+        <div id="stageBgaDim" class="stage-bga-dim"></div>
+      </div>
+
       <canvas id="gameCanvas" class="game-canvas"></canvas>
+
+      <!-- Floating controls when HUD is collapsed in immersive mode -->
+      <div id="immersiveDock" class="immersive-dock hidden">
+        <button id="btnExpandHud" class="btn-immersive" type="button" title="展开工具栏">☰ 控制栏</button>
+        <button id="btnImmPause" class="btn-immersive" type="button" title="暂停/继续">⏸</button>
+      </div>
 
       <!-- Tap-to-Start / Pause Floating Overlay -->
       <div id="startOverlay" class="start-overlay">

@@ -53,11 +53,10 @@ impl Default for EngineSettings {
 
 impl EngineSettings {
     /// Approach duration in seconds for ring notes (Tap/Hold/Star).
-    /// Calibrated to feel like official maimai DX speed settings:
-    /// speed 1.0 -> ~1.90s, speed 6.5 -> ~0.58s, speed 8.0 -> ~0.46s, speed 10.0 -> ~0.35s
+    /// First 25% is the in-place spawn growth at r = 0.25; remaining 75% is linear travel to r = 1.0.
     pub fn ring_approach_sec(&self) -> f64 {
         let s = self.note_speed.clamp(1.0, 15.0);
-        (4.1 / (s + 0.65)).clamp(0.18, 2.2)
+        (4.8 / (s + 0.65)).clamp(0.22, 2.5)
     }
 
     /// Approach duration in seconds for Touch / TouchHold notes.
@@ -851,11 +850,13 @@ impl GameEngine {
             match note.kind {
                 NoteKind::Tap => {
                     let progress = 1.0 - ((note.time - now) / ring_app);
-                    if !(-0.15..=1.30).contains(&progress) {
+                    if !(-0.06..=1.22).contains(&progress) {
                         continue;
                     }
                     let bp = button_pos(note.button);
-                    let r = (0.20 + progress.max(0.0) * 0.80) as f32;
+                    // Official maimai DX spawn-then-fly: hold at r=0.25 while p <= 0.25, then move linearly to r=1.0
+                    let move_p = ((progress - 0.25) / 0.75).max(0.0);
+                    let r = (0.25 + move_p * 0.75) as f32;
                     let star_angle = if note.is_star {
                         ((now - note.time) * (note.bpm / 60.0) * 3.14) as f32
                     } else {
@@ -899,7 +900,8 @@ impl GameEngine {
                         _ => (false, 0.0),
                     };
                     let bp = button_pos(note.button);
-                    let r = (0.20 + head_p.max(0.0) * 0.80) as f32;
+                    let move_p = ((head_p - 0.25) / 0.75).max(0.0);
+                    let r = (0.25 + move_p * 0.75) as f32;
                     out.push(RenderNote {
                         id: note.id,
                         kind: NoteKind::Hold,

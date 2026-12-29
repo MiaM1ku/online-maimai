@@ -65,6 +65,8 @@ class MaiTouchApp {
   private bgObjectUrl: string | null = null;
   private videoObjectUrl: string | null = null;
   private bgaVideo: HTMLVideoElement | null = null;
+  private bgaHasVideoSrc = false;
+  private hudCollapsed = false;
   private pendingAudioFile: File | null = null;
 
   private lastRafTime = 0;
@@ -95,7 +97,15 @@ class MaiTouchApp {
     this.engine = new WasmMaiEngine();
 
     const canvas = byId<HTMLCanvasElement>('gameCanvas');
-    this.renderer = new MaiRenderer(canvas);
+    this.bgaVideo = byId<HTMLVideoElement>('stageBgaVideo');
+    const bgaCircle = byId('stageBgaCircle');
+    this.renderer = new MaiRenderer(canvas, (cx, cy, screenR) => {
+      const size = Math.ceil(screenR * 2);
+      bgaCircle.style.left = `${Math.round(cx - screenR)}px`;
+      bgaCircle.style.top = `${Math.round(cy - screenR)}px`;
+      bgaCircle.style.width = `${size}px`;
+      bgaCircle.style.height = `${size}px`;
+    });
     this.input = new MaiInputManager(canvas, this.renderer);
 
     const sensors = JSON.parse(WasmMaiEngine.get_sensor_layout()) as SensorMeta[];
@@ -414,21 +424,28 @@ class MaiTouchApp {
     this.chartInfo = JSON.parse(this.engine.get_chart_info()) as ChartInfo;
     this.syncSlidePathsToRenderer();
 
-    // Background image
+    // Background image (DOM underlay inside #stageBgaCircle)
     if (this.bgObjectUrl) {
       URL.revokeObjectURL(this.bgObjectUrl);
       this.bgObjectUrl = null;
     }
+    const bgImgEl = byId<HTMLImageElement>('stageBgImage');
+    let bgSrc: string | null = null;
     if (song.bgBlob) {
       this.bgObjectUrl = URL.createObjectURL(song.bgBlob);
-      this.renderer.setBackgroundUrl(this.bgObjectUrl);
+      bgSrc = this.bgObjectUrl;
     } else if (song.remoteBgUrl) {
-      this.renderer.setBackgroundUrl(song.remoteBgUrl);
+      bgSrc = song.remoteBgUrl;
+    }
+    if (bgSrc) {
+      bgImgEl.src = bgSrc;
+      bgImgEl.classList.remove('hidden');
     } else {
-      this.renderer.setBackgroundUrl(null);
+      bgImgEl.removeAttribute('src');
+      bgImgEl.classList.add('hidden');
     }
 
-    // BGA Video (`pv.mp4` / `pv.webm`) synced to audio clock
+    // Hardware-composited DOM BGA Video (`pv.mp4` / `pv.webm`) synced to audio clock
     this.disposeBgaVideo();
     let videoSrc: string | null = null;
     if (song.videoBlob) {
@@ -437,18 +454,12 @@ class MaiTouchApp {
     } else if (song.remoteVideoUrl) {
       videoSrc = song.remoteVideoUrl;
     }
-    if (videoSrc) {
-      const vid = document.createElement('video');
-      vid.crossOrigin = 'anonymous';
-      vid.muted = true;
-      vid.playsInline = true;
-      vid.preload = 'auto';
-      vid.src = videoSrc;
-      vid.playbackRate = this.settings.playback_speed;
-      this.bgaVideo = vid;
-      this.renderer.setBgaVideo(vid);
-    } else {
-      this.renderer.setBgaVideo(null);
+    if (videoSrc && this.bgaVideo) {
+      this.bgaHasVideoSrc = true;
+      this.bgaVideo.src = videoSrc;
+      this.bgaVideo.playbackRate = this.settings.playback_speed;
+      this.bgaVideo.load();
+      this.bgaVideo.classList.toggle('hidden', !this.settings.show_bga);
     }
 
     // Audio track (real audio file or built-in procedural synth)
@@ -531,25 +542,36 @@ class MaiTouchApp {
   }
 
   private disposeBgaVideo(): void {
+    this.bgaHasVideoSrc = false;
     if (this.bgaVideo) {
       this.bgaVideo.pause();
       this.bgaVideo.removeAttribute('src');
       this.bgaVideo.load();
-      this.bgaVideo = null;
+      this.bgaVideo.classList.add('hidden');
     }
     if (this.videoObjectUrl) {
       URL.revokeObjectURL(this.videoObjectUrl);
       this.videoObjectUrl = null;
     }
-    this.renderer.setBgaVideo(null);
+  }
+
+  private setHudCollapsed(collapsed: boolean): void {
+    this.hudCollapsed = collapsed;
+    byId('playScreen').classList.toggle('hud-collapsed', collapsed);
+    byId('immersiveDock').classList.toggle('hidden', !collapsed);
+    requestAnimationFrame(() => this.renderer.resize());
   }
 
   private syncBgaVideo(songTime: number, playing: boolean, force = false): void {
     const vid = this.bgaVideo;
-    if (!vid || !this.settings.show_bga) {
-      if (vid && !vid.paused) vid.pause();
+    if (!vid || !this.bgaHasVideoSrc || !this.settings.show_bga) {
+      if (vid) {
+        if (!vid.paused) vid.pause();
+        vid.classList.add('hidden');
+      }
       return;
     }
+    vid.classList.remove('hidden');
 
     const nowMs = performance.now();
     if (!force && playing && nowMs - this.lastBgaSyncMs < 250) {
@@ -612,12 +634,14 @@ class MaiTouchApp {
     this.syncBgaVideo(cur, true, true);
     this.updateOverlay(false);
     byId('btnPlayPause').textContent = '⏸ 暂停';
+    byId('btnImmPause').textContent = '⏸';
   }
 
   private pausePlayback(): void {
     this.audio.pause();
     this.syncBgaVideo(this.audio.getCurrentTime(), false, true);
     byId('btnPlayPause').textContent = '▶ 播放';
+    byId('btnImmPause').textContent = '▶';
     this.updateOverlay(true, '已暂停 · 点击继续');
   }
 
@@ -629,6 +653,7 @@ class MaiTouchApp {
     this.syncBgaVideo(startAt, true, true);
     this.updateOverlay(false);
     byId('btnPlayPause').textContent = '⏸ 暂停';
+    byId('btnImmPause').textContent = '⏸';
     void this.requestWakeLock();
   }
 
@@ -996,6 +1021,7 @@ class MaiTouchApp {
     this.syncSlidePathsToRenderer();
     this.audio.updateVolumes(this.settings);
     this.audio.setPlaybackRate(this.settings.playback_speed);
+    byId('stageBgaDim').style.background = `rgba(6, 10, 18, ${this.settings.bg_dim})`;
     saveSettings(this.settings);
 
     const autoBtn = byId('btnAutoPlay');
@@ -1051,7 +1077,18 @@ class MaiTouchApp {
 
   private bindUi(): void {
     // Back to Song Select screen
-    byId('btnBackSelect').onclick = () => this.enterSongSelect();
+    byId('btnBackSelect').onclick = () => {
+      if (this.hudCollapsed) this.setHudCollapsed(false);
+      this.enterSongSelect();
+    };
+
+    // Collapsible Immersive Play Mode (inspired by web-mai-chart-x _play/)
+    byId('btnCollapseHud').onclick = () => this.setHudCollapsed(true);
+    byId('btnExpandHud').onclick = () => this.setHudCollapsed(false);
+    byId('btnImmPause').onclick = () => {
+      if (this.audio.getIsPlaying()) this.pausePlayback();
+      else this.startPlayback();
+    };
 
     // Play / Pause / Restart
     byId('btnBigPlay').onclick = () => this.startPlayback();
@@ -1364,7 +1401,7 @@ class MaiTouchApp {
     bindCheck('setShowTouchPts', (c) => (this.settings.show_touch_points = c));
     bindCheck('setShowBga', (c) => {
       this.settings.show_bga = c;
-      this.syncBgaVideo(this.audio.getCurrentTime(), this.audio.getIsPlaying());
+      this.syncBgaVideo(this.audio.getCurrentTime(), this.audio.getIsPlaying(), true);
     });
     bindCheck('setShowFps', (c) => (this.settings.show_fps = c));
   }

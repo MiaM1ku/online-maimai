@@ -29,6 +29,11 @@ interface CachedSlidePath {
   wifiRight: ChevronSample[];
 }
 
+interface SensorPoly {
+  index: number;
+  path: Path2D;
+}
+
 const BUTTON_ANGLES = Array.from(
   { length: 8 },
   (_, i) => -Math.PI / 2 + (i + 0.5) * (Math.PI / 4)
@@ -46,11 +51,14 @@ const HOLD_SRC_H = 200;
 const HOLD_CAP_SRC = 42;
 const HOLD_MID_SRC = HOLD_SRC_H - HOLD_CAP_SRC * 2; // 116px
 
-// Authentic maimai DX cabinet outer button geometry (relative to judgment ring radius R)
-const BEZEL_HOUSING_OUTER = 1.315;
-const BTN_INNER_R = 1.032;
-const BTN_OUTER_R = 1.288;
-const BTN_HALF_GAP = 0.052; // ~6 deg tactile seam between adjacent physical buttons
+// Authentic maimai DX / web-mai-chart-x proportions relative to judgment ring radius R (= 1.0):
+// The circular glass screen extends to 1.125R (R = 0.889 * screenR), so full-size notes on the
+// judgment line stay 100% INSIDE the dark glass screen without colliding with the outer white buttons!
+const SCREEN_OUTER_R = 1.125;
+const BTN_INNER_R = 1.138;
+const BTN_OUTER_R = 1.368;
+const BEZEL_HOUSING_OUTER = 1.40;
+const BTN_HALF_GAP = 0.048;
 
 function traceCurvedButtonPath(
   ctx: CanvasRenderingContext2D,
@@ -61,11 +69,84 @@ function traceCurvedButtonPath(
   a0: number,
   a1: number
 ): void {
-  const insetA = 0.025;
+  const insetA = 0.024;
   ctx.beginPath();
   ctx.arc(cx, cy, rOut, a0 + insetA, a1 - insetA);
   ctx.arc(cx, cy, rIn, a1 - insetA * 0.5, a0 + insetA * 0.5, true);
   ctx.closePath();
+}
+
+function buildSensorPolygons(cx: number, cy: number, R: number): SensorPoly[] {
+  const polys: SensorPoly[] = [];
+
+  // 16: Center octagon C
+  {
+    const p = new Path2D();
+    const rC = R * 0.27;
+    for (let i = 0; i < 8; i++) {
+      const a = -Math.PI / 2 + i * (Math.PI / 4) + Math.PI / 8;
+      const x = cx + Math.cos(a) * rC;
+      const y = cy + Math.sin(a) * rC;
+      if (i === 0) p.moveTo(x, y);
+      else p.lineTo(x, y);
+    }
+    p.closePath();
+    polys.push({ index: 16, path: p });
+  }
+
+  // 0..7: A1..A8 (outer ring sectors aligned with buttons 1..8)
+  for (let i = 0; i < 8; i++) {
+    const a = BUTTON_ANGLES[i];
+    const da = 0.255;
+    const p = new Path2D();
+    p.arc(cx, cy, R * 1.07, a - da, a + da);
+    p.arc(cx, cy, R * 0.68, a + da * 0.78, a - da * 0.78, true);
+    p.closePath();
+    polys.push({ index: i, path: p });
+  }
+
+  // 8..15: B1..B8 (inner ring sectors aligned with buttons 1..8)
+  for (let i = 0; i < 8; i++) {
+    const a = BUTTON_ANGLES[i];
+    const da = 0.34;
+    const p = new Path2D();
+    p.arc(cx, cy, R * 0.61, a - da, a + da);
+    p.arc(cx, cy, R * 0.28, a + da * 0.9, a - da * 0.9, true);
+    p.closePath();
+    polys.push({ index: 8 + i, path: p });
+  }
+
+  // 17..24: D1..D8 (outer ring wedges between buttons, D1 at 12 o'clock)
+  for (let i = 0; i < 8; i++) {
+    const a = -Math.PI / 2 + i * (Math.PI / 4);
+    const da = 0.125;
+    const p = new Path2D();
+    p.arc(cx, cy, R * 1.07, a - da, a + da);
+    p.arc(cx, cy, R * 0.74, a + da * 0.55, a - da * 0.55, true);
+    p.closePath();
+    polys.push({ index: 17 + i, path: p });
+  }
+
+  // 25..32: E1..E8 (mid ring diamonds between buttons, E1 at 12 o'clock)
+  for (let i = 0; i < 8; i++) {
+    const a = -Math.PI / 2 + i * (Math.PI / 4);
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const px = -sin;
+    const py = cos;
+    const rMid = R * 0.62;
+    const rLen = R * 0.115;
+    const rWid = R * 0.085;
+    const p = new Path2D();
+    p.moveTo(cx + cos * (rMid + rLen), cy + sin * (rMid + rLen));
+    p.lineTo(cx + cos * rMid + px * rWid, cy + sin * rMid + py * rWid);
+    p.lineTo(cx + cos * (rMid - rLen), cy + sin * (rMid - rLen));
+    p.lineTo(cx + cos * rMid - px * rWid, cy + sin * rMid - py * rWid);
+    p.closePath();
+    polys.push({ index: 25 + i, path: p });
+  }
+
+  return polys;
 }
 
 function buildChevrons(flatPts: number[], spacingNorm: number): ChevronSample[] {
@@ -88,7 +169,6 @@ function buildChevrons(flatPts: number[], spacingNorm: number): ChevronSample[] 
   let segIdx = 0;
 
   for (let k = 0; k < count; k++) {
-    // Keep chevrons cleanly inset from the start/end button dots
     const u = 0.07 + (k / Math.max(1, count - 1)) * 0.86;
     const target = u * total;
     while (segIdx < n - 2 && cum[segIdx + 1] < target) {
@@ -112,28 +192,37 @@ function buildChevrons(flatPts: number[], spacingNorm: number): ChevronSample[] 
 }
 
 /**
- * High-FPS (60/120Hz) Official-Skin Canvas2D Renderer for MaiTouch DX:
- * - Zero `shadowBlur` in the per-frame hot loop (mobile GPU friendly)
- * - Offscreen-baked static backdrop + authentic white maimai DX cabinet chassis & raised buttons
- * - Precomputed slide chevron caches (zero per-frame polyline JSON or trig allocations)
- * - Official arcade PNG sprites (`public/skin/*.png`) scaled to exact `outline.png` proportions
+ * Locked 60/120Hz Official-Skin Transparent Canvas2D Renderer for MaiTouch DX:
+ * - Hardware-composited DOM BGA `<video>` / `<img>` underlay behind a transparent `<canvas>`
+ *   (0ms Canvas2D video texture blit, physically impossible for video to flash over notes!)
+ * - Authentic `R = 0.889 * screenR` arcade glass margin so notes never collide with outer buttons
+ * - Offscreen-baked daylight chassis + 8 chunky raised buttons + subtle screen guidelines
+ * - Real 33-zone ITO polygonal touch sensor highlight + cached offscreen Center HUD
+ * - Precomputed slide chevrons + zero `shadowBlur` in the per-frame hot loop
  */
 export class MaiRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private skin: MaiSkinLoader;
   private sensors: SensorMeta[] = [];
-  private bgImage: HTMLImageElement | null = null;
-  private bgaVideo: HTMLVideoElement | null = null;
+  private sensorPolys: SensorPoly[] = [];
   private slideCache = new Map<number, CachedSlidePath>();
+  private onLayoutChange?: (cx: number, cy: number, screenR: number) => void;
 
-  // Offscreen static backdrop + cabinet bezel layer (rebuilt only on resize or key-hint toggle)
+  // Offscreen static outer backdrop + white cabinet bezel (transparent circular hole for DOM BGA!)
   private staticCanvas: HTMLCanvasElement;
   private staticCtx: CanvasRenderingContext2D;
   private staticDirty = true;
   private lastKeyHints = false;
 
-  // Reusable per-frame arrays (avoid GC churn)
+  // Offscreen cached Center HUD (rebuilt ONLY when text/mode/size changes -> zero per-frame fillText!)
+  private hudCanvas: HTMLCanvasElement;
+  private hudCtx: CanvasRenderingContext2D;
+  private lastHudKey = '';
+  private hudCssW = 0;
+  private hudCssH = 0;
+
+  // Reusable per-frame buffers (zero GC churn)
   private ledFlashColor: Array<string | null> = Array(8).fill(null);
   private ledFlashAlpha: Float32Array = new Float32Array(8);
   private slidesBuf: RenderNote[] = [];
@@ -154,18 +243,27 @@ export class MaiRenderer {
   private fpsSmooth = 60;
   private lastFpsStamp = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    onLayoutChange?: (cx: number, cy: number, screenR: number) => void
+  ) {
     this.canvas = canvas;
-    // IMPORTANT: Keep double-buffered compositor sync (`desynchronized: false`) so hardware
-    // `<video>` BGA frames never tear/flash above notes on 90-120Hz mobile displays!
-    const ctx = canvas.getContext('2d', { alpha: false });
+    this.onLayoutChange = onLayoutChange;
+
+    // Transparent, double-buffered compositor canvas over the hardware-decoded DOM BGA layer!
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) throw new Error('Could not initialize Canvas2D context');
     this.ctx = ctx;
 
     this.staticCanvas = document.createElement('canvas');
-    const sctx = this.staticCanvas.getContext('2d', { alpha: false });
+    const sctx = this.staticCanvas.getContext('2d', { alpha: true });
     if (!sctx) throw new Error('Could not initialize offscreen Canvas2D context');
     this.staticCtx = sctx;
+
+    this.hudCanvas = document.createElement('canvas');
+    const hctx = this.hudCanvas.getContext('2d', { alpha: true });
+    if (!hctx) throw new Error('Could not initialize HUD Canvas2D context');
+    this.hudCtx = hctx;
 
     this.skin = new MaiSkinLoader(() => {
       this.staticDirty = true;
@@ -189,30 +287,9 @@ export class MaiRenderer {
     }
   }
 
-  public setBackgroundUrl(url: string | null): void {
-    if (!url) {
-      this.bgImage = null;
-      return;
-    }
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      this.bgImage = img;
-    };
-    img.onerror = () => {
-      this.bgImage = null;
-    };
-    img.src = url;
-  }
-
-  public setBgaVideo(video: HTMLVideoElement | null): void {
-    this.bgaVideo = video;
-  }
-
   public resize(): void {
     const rect = this.canvas.getBoundingClientRect();
     const isTouch = navigator.maxTouchPoints > 0;
-    // Cap DPR to 1.5 on mobile/tablet touchscreens (4x less GPU fillrate vs 3x while staying razor sharp!)
     this.dpr = Math.min(window.devicePixelRatio || 1, isTouch ? 1.5 : 2);
     const w = Math.max(120, Math.floor(rect.width));
     const h = Math.max(120, Math.floor(rect.height));
@@ -232,9 +309,21 @@ export class MaiRenderer {
 
     this.centerX = w / 2;
     this.centerY = h / 2;
-    // Fit the full 1.315R raised arcade button bezel cleanly edge-to-edge (~98% of min viewport axis)
-    this.ringRadius = Math.min(w, h) / 2.68;
+    // Fit the full 1.40R raised arcade cabinet housing cleanly edge-to-edge (~98.5% of min axis)
+    this.ringRadius = Math.min(w, h) / (BEZEL_HOUSING_OUTER * 2.02);
+
+    // Rebuild 33-zone ITO capacitive sensor polygons at current pixel layout
+    this.sensorPolys = buildSensorPolygons(this.centerX, this.centerY, this.ringRadius);
+
+    // Resize cached Center HUD canvas
+    this.hudCssW = Math.max(140, Math.ceil(this.ringRadius * 1.15));
+    this.hudCssH = Math.max(84, Math.ceil(this.ringRadius * 0.62));
+    this.hudCanvas.width = Math.ceil(this.hudCssW * this.dpr);
+    this.hudCanvas.height = Math.ceil(this.hudCssH * this.dpr);
+    this.lastHudKey = '';
+
     this.staticDirty = true;
+    this.onLayoutChange?.(this.centerX, this.centerY, this.ringRadius * SCREEN_OUTER_R);
   }
 
   /** Converts client (screen) coordinates into normalized ring coordinates (r = 1.0 at judgment ring). */
@@ -248,7 +337,11 @@ export class MaiRenderer {
     };
   }
 
-  /** Pre-renders the static daylight backdrop + raised white maimai DX cabinet chassis & 8 buttons. */
+  /**
+   * Pre-renders the static daylight backdrop + raised white maimai DX cabinet chassis & 8 buttons,
+   * punching a clean transparent circular window in the center so the hardware DOM `<video>` BGA
+   * shows through at 0ms per-frame Canvas2D cost!
+   */
   private rebuildStaticLayer(showKeyHints: boolean): void {
     const ctx = this.staticCtx;
     const w = this.cssW;
@@ -256,9 +349,11 @@ export class MaiRenderer {
     const cx = this.centerX;
     const cy = this.centerY;
     const R = this.ringRadius;
+    const screenR = R * SCREEN_OUTER_R;
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
 
     // 1. Bright Daylight Backdrop (MiaM1ku Light)
     ctx.fillStyle = '#f4f6fb';
@@ -290,37 +385,61 @@ export class MaiRenderer {
     ctx.fillStyle = aura2;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Authentic maimai DX White Cabinet Outer Housing Ring (baked ONCE with soft shadow!)
+    // 2. Authentic maimai DX White Cabinet Outer Housing Ring (baked ONCE with soft drop shadow!)
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, R * BEZEL_HOUSING_OUTER, 0, Math.PI * 2);
     const housingGrad = ctx.createLinearGradient(
-      cx - R * 1.3,
-      cy - R * 1.3,
-      cx + R * 1.3,
-      cy + R * 1.3
+      cx - R * 1.4,
+      cy - R * 1.4,
+      cx + R * 1.4,
+      cy + R * 1.4
     );
     housingGrad.addColorStop(0, '#eef2fa');
     housingGrad.addColorStop(0.5, '#dbe3f1');
     housingGrad.addColorStop(1, '#c5d0e4');
     ctx.shadowColor = 'rgba(22, 32, 60, 0.20)';
-    ctx.shadowBlur = 22;
+    ctx.shadowBlur = 20;
     ctx.shadowOffsetY = 5;
     ctx.fillStyle = housingGrad;
     ctx.fill();
     ctx.restore();
 
-    // Recessed dark bezel trench where the 8 physical buttons sit (real arcade cabinet detail!)
+    // Recessed dark bezel trench where the 8 physical buttons sit
     ctx.beginPath();
     ctx.arc(cx, cy, R * (BTN_OUTER_R + 0.015), 0, Math.PI * 2);
     ctx.fillStyle = '#334155';
     ctx.fill();
 
-    // Inner dark glass frame around screen
+    // Punch a razor-clean transparent circular window for the hardware-decoded DOM BGA layer!
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
     ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.028, 0, Math.PI * 2);
-    ctx.fillStyle = '#0b1020';
+    ctx.arc(cx, cy, screenR, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+
+    // Subtle inner bezel glass rim around the circular cutout
+    ctx.beginPath();
+    ctx.arc(cx, cy, screenR, 0, Math.PI * 2);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.stroke();
+
+    // Subtle concentric & radial playfield guide lines baked once inside the transparent screen!
+    ctx.strokeStyle = 'rgba(148, 197, 255, 0.11)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const frac of [0.25, 0.58, 0.85]) {
+      ctx.moveTo(cx + R * frac, cy);
+      ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = BUTTON_ANGLES[i];
+      ctx.moveTo(cx + Math.cos(a) * R * 0.25, cy + Math.sin(a) * R * 0.25);
+      ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+    }
+    ctx.stroke();
 
     // 3. 8 Chunky Raised White Physical Arcade Buttons (maimai DX handcam proportions!)
     for (let i = 0; i < 8; i++) {
@@ -328,7 +447,6 @@ export class MaiRenderer {
       const a1 = -Math.PI / 2 + (i + 1) * (Math.PI / 4) - BTN_HALF_GAP;
       const midA = (a0 + a1) * 0.5;
 
-      // Button base lip (3D plastic thickness)
       traceCurvedButtonPath(ctx, cx, cy, R * BTN_INNER_R, R * BTN_OUTER_R, a0, a1);
       const capGrad = ctx.createLinearGradient(
         cx + Math.cos(midA) * R * BTN_INNER_R,
@@ -342,31 +460,28 @@ export class MaiRenderer {
       ctx.fillStyle = capGrad;
       ctx.fill();
 
-      // Tactile raised outer rim + subtle inner highlight
       ctx.lineWidth = Math.max(1.5, R * 0.012);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
       ctx.stroke();
 
-      // Inner tactile ridge (subtle concave arcade keycap contour)
       traceCurvedButtonPath(
         ctx,
         cx,
         cy,
-        R * (BTN_INNER_R + 0.028),
-        R * (BTN_OUTER_R - 0.025),
+        R * (BTN_INNER_R + 0.025),
+        R * (BTN_OUTER_R - 0.022),
         a0 + 0.012,
         a1 - 0.012
       );
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // Clean button index (1..8) + optional keyboard hint
       const labelR = R * ((BTN_INNER_R + BTN_OUTER_R) * 0.5);
       const lx = cx + Math.cos(midA) * labelR;
       const ly = cy + Math.sin(midA) * labelR;
       ctx.fillStyle = '#475569';
-      ctx.font = `800 ${Math.max(11, Math.round(R * 0.082))}px system-ui, -apple-system, sans-serif`;
+      ctx.font = `800 ${Math.max(11, Math.round(R * 0.085))}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(showKeyHints ? `${i + 1} (${BUTTON_KEYS[i]})` : `${i + 1}`, lx, ly);
@@ -403,14 +518,15 @@ export class MaiRenderer {
     const R = this.ringRadius;
     const noteScale = Math.max(0.7, Math.min(1.45, settings.note_scale || 1.05));
 
-    // 1. Blit pre-rendered static backdrop + cabinet bezel in ONE fast GPU copy!
+    // 1. Clear transparent canvas & blit pre-rendered static chassis+bezel+guides in ONE GPU copy!
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.drawImage(this.staticCanvas, 0, 0);
 
     // Switch to logical CSS coordinate space
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    // 2. Dynamic LED button press & judgment flash overlays (ONLY on active/flashing buttons, zero shadowBlur!)
+    // 2. Dynamic LED button press & judgment flash overlays (ONLY on active/flashing buttons)
     this.drawDynamicButtonLeds(
       ctx,
       cx,
@@ -421,77 +537,22 @@ export class MaiRenderer {
       showKeyHints
     );
 
-    // 3. Circular screen clip ONLY for BGA video / jacket background & guide lines
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.02, 0, Math.PI * 2);
-    ctx.clip();
-
-    const hasBgaFrame =
-      settings.show_bga &&
-      this.bgaVideo &&
-      this.bgaVideo.readyState >= 2 &&
-      this.bgaVideo.videoWidth > 0;
-
-    if (hasBgaFrame && this.bgaVideo) {
-      const side = R * 2.06;
-      const aspect = this.bgaVideo.videoWidth / Math.max(1, this.bgaVideo.videoHeight);
-      const dw = aspect >= 1 ? side * aspect : side;
-      const dh = aspect >= 1 ? side : side / aspect;
-      ctx.drawImage(this.bgaVideo, cx - dw / 2, cy - dh / 2, dw, dh);
-      ctx.fillStyle = `rgba(6, 10, 18, ${settings.bg_dim})`;
-      ctx.fillRect(cx - R * 1.04, cy - R * 1.04, R * 2.08, R * 2.08);
-    } else if (this.bgImage) {
-      const side = R * 2.08;
-      const aspect = this.bgImage.width / Math.max(1, this.bgImage.height);
-      const dw = aspect >= 1 ? side * aspect : side;
-      const dh = aspect >= 1 ? side : side / aspect;
-      ctx.drawImage(this.bgImage, cx - dw / 2, cy - dh / 2, dw, dh);
-      ctx.fillStyle = `rgba(6, 10, 18, ${settings.bg_dim})`;
-      ctx.fillRect(cx - R * 1.04, cy - R * 1.04, R * 2.08, R * 2.08);
-    } else {
-      ctx.fillStyle = '#0d101b';
-      ctx.fillRect(cx - R * 1.04, cy - R * 1.04, R * 2.08, R * 2.08);
+    // 3. Real 33-zone ITO capacitive sensor highlight (always lights touched sectors; draws all outlines if show_sensors)
+    const sensorLo = snap?.active_sensor_mask_lo ?? 0;
+    const sensorHi = snap?.active_sensor_mask_hi ?? 0;
+    if (settings.show_sensors || sensorLo !== 0 || sensorHi !== 0) {
+      this.drawSensorPolygons(ctx, cx, cy, R, sensorLo, sensorHi, settings.show_sensors);
     }
 
-    // Subtle concentric & radial playfield guide lines
-    ctx.strokeStyle = 'rgba(148, 197, 255, 0.09)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const frac of [0.22, 0.56, 0.84]) {
-      ctx.moveTo(cx + R * frac, cy);
-      ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
-    }
-    for (let i = 0; i < 8; i++) {
-      const a = BUTTON_ANGLES[i];
-      ctx.moveTo(cx + Math.cos(a) * R * 0.22, cy + Math.sin(a) * R * 0.22);
-      ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
-    }
-    ctx.stroke();
-
-    // Optional 33-zone touch sensor overlay
-    if (settings.show_sensors && this.sensors.length > 0) {
-      this.drawSensorOverlay(
-        ctx,
-        cx,
-        cy,
-        R,
-        snap?.active_sensor_mask_lo ?? 0,
-        snap?.active_sensor_mask_hi ?? 0
-      );
-    }
-
-    // Center live HUD (Achievement / Subtractive 101% / Combo / DX Score)
+    // 4. Cached Center HUD (Achievement / Theoretical Max / Combo / DX Score — 0 fillText per steady frame!)
     if (snap) {
-      this.drawCenterHud(ctx, cx, cy, R, snap, settings.center_display);
+      this.drawCenterHudCached(ctx, cx, cy, R, snap, settings.center_display);
     }
 
-    ctx.restore(); // end BGA screen clip so notes & outline.png render crisp and unclipped!
-
-    // 4. Official Judgment Ring (`outline.png`) aligned to R
+    // 5. Official Judgment Ring (`outline.png`) cleanly inside the 1.125R glass screen!
     this.drawJudgmentRing(ctx, cx, cy, R, snap?.active_button_mask ?? 0);
 
-    // 5. Render notes in canonical arcade layer order (unclipped so full-size notes never get sliced at R!):
+    // 6. Render notes in canonical arcade layer order:
     //    Slides -> EACH Guide Arcs -> Holds -> Touch/TouchHolds -> Taps/Stars
     if (snap && snap.notes.length > 0) {
       this.slidesBuf.length = 0;
@@ -501,7 +562,6 @@ export class MaiRenderer {
       this.doubleStarKeys.clear();
       this.slideHeadCounts.clear();
 
-      // Track multi-slide stars sharing the same `(time, button)` to show official double-star sprite!
       for (let i = 0; i < snap.notes.length; i++) {
         const n = snap.notes[i];
         if (n.kind === 'Slide') {
@@ -536,16 +596,16 @@ export class MaiRenderer {
       }
     }
 
-    // 6. Judgment Popups, Hit Bursts & Fireworks (drawn over ring so popups never clip)
+    // 7. Judgment Popups, Hit Bursts & Fireworks
     if (snap && snap.effects.length > 0) {
       for (let i = 0; i < snap.effects.length; i++) {
         this.drawEffect(ctx, cx, cy, R, noteScale, snap.effects[i], settings.show_fast_late);
       }
     }
 
-    // 7. Live Touch Finger Points (visual feedback for multi-touch practice)
+    // 8. Live Touch Finger Points
     if (settings.show_touch_points && touches.length > 0) {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.88)';
       ctx.lineWidth = 2;
       for (let i = 0; i < touches.length; i++) {
@@ -553,13 +613,13 @@ export class MaiRenderer {
         const px = cx + pt.x * R;
         const py = cy + pt.y * R;
         ctx.beginPath();
-        ctx.arc(px, py, R * 0.095, 0, Math.PI * 2);
+        ctx.arc(px, py, R * 0.09, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
     }
 
-    // 8. Optional Compact FPS Pill (top-right corner of play canvas)
+    // 9. Optional Compact FPS Pill (top-right corner)
     if (settings.show_fps) {
       const fpsVal = Math.round(this.fpsSmooth);
       const pillW = 68;
@@ -617,7 +677,6 @@ export class MaiRenderer {
       const a1 = -Math.PI / 2 + (i + 1) * (Math.PI / 4) - BTN_HALF_GAP;
       const midA = (a0 + a1) * 0.5;
 
-      // Translucent full-pad LED illumination (zero shadowBlur!)
       traceCurvedButtonPath(ctx, cx, cy, R * BTN_INNER_R, R * BTN_OUTER_R, a0, a1);
       if (flashCol) {
         ctx.globalAlpha = 0.38 + this.ledFlashAlpha[i] * 0.55;
@@ -632,10 +691,9 @@ export class MaiRenderer {
       ctx.strokeStyle = '#ffffff';
       ctx.stroke();
 
-      // Re-draw crisp white button number on illuminated pad
       const labelR = R * ((BTN_INNER_R + BTN_OUTER_R) * 0.5);
       ctx.fillStyle = '#ffffff';
-      ctx.font = `800 ${Math.max(11, Math.round(R * 0.082))}px system-ui, -apple-system, sans-serif`;
+      ctx.font = `800 ${Math.max(11, Math.round(R * 0.085))}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
@@ -644,6 +702,118 @@ export class MaiRenderer {
         cy + Math.sin(midA) * labelR
       );
     }
+  }
+
+  private drawSensorPolygons(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    lo: number,
+    hi: number,
+    showAllOutlines: boolean
+  ): void {
+    for (let i = 0; i < this.sensorPolys.length; i++) {
+      const sp = this.sensorPolys[i];
+      const active =
+        sp.index < 32 ? ((lo >>> sp.index) & 1) !== 0 : ((hi >>> (sp.index - 32)) & 1) !== 0;
+
+      if (active) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+        ctx.fill(sp.path);
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.65)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke(sp.path);
+      } else if (showAllOutlines) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.20)';
+        ctx.lineWidth = 1;
+        ctx.stroke(sp.path);
+      }
+    }
+
+    if (showAllOutlines && this.sensors.length > 0) {
+      ctx.font = `700 ${Math.max(9, Math.round(R * 0.042))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < this.sensors.length; i++) {
+        const s = this.sensors[i];
+        const active =
+          s.index < 32 ? ((lo >>> s.index) & 1) !== 0 : ((hi >>> (s.index - 32)) & 1) !== 0;
+        ctx.fillStyle = active ? '#e0f2fe' : 'rgba(148, 163, 184, 0.45)';
+        ctx.fillText(s.name, cx + s.x * R, cy + s.y * R);
+      }
+    }
+  }
+
+  private drawCenterHudCached(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    snap: FrameSnapshot,
+    mode: CenterDisplayMode
+  ): void {
+    const sc = snap.score;
+    let topLabel = 'ACHIEVEMENT';
+    let mainText = `${sc.achievement.toFixed(4)}%`;
+    let mainColor = '#f8fafc';
+    let subText = sc.combo > 0 ? `${sc.combo} COMBO` : sc.rank;
+
+    if (mode === 'ach_sub_101') {
+      topLabel = 'THEORETICAL MAX';
+      mainText = `${sc.achievement_sub_101.toFixed(4)}%`;
+      mainColor = sc.achievement_sub_101 >= 100.5 ? '#fde047' : '#f8fafc';
+      subText = sc.combo > 0 ? `${sc.combo} COMBO` : sc.clear_lamp;
+    } else if (mode === 'combo') {
+      topLabel = sc.clear_lamp === 'AP+' || sc.clear_lamp === 'AP' ? 'ALL PERFECT' : 'COMBO';
+      mainText = `${sc.combo}`;
+      mainColor = sc.clear_lamp.startsWith('AP') ? '#fde047' : '#38bdf8';
+      subText = `${sc.achievement.toFixed(2)}%`;
+    } else if (mode === 'dx_score') {
+      topLabel = `DX SCORE ${'✦'.repeat(sc.dx_stars)}`;
+      mainText = `${sc.dx_score} / ${sc.max_dx_score}`;
+      mainColor = '#4ade80';
+      subText = `${sc.achievement.toFixed(2)}%`;
+    }
+
+    const key = `${mode}|${mainText}|${subText}|${mainColor}`;
+    if (key !== this.lastHudKey) {
+      this.lastHudKey = key;
+      const hctx = this.hudCtx;
+      const hw = this.hudCssW;
+      const hh = this.hudCssH;
+      hctx.save();
+      hctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      hctx.clearRect(0, 0, hw, hh);
+      hctx.textAlign = 'center';
+      hctx.textBaseline = 'middle';
+
+      const topFont = Math.max(9, Math.min(14, Math.round(R * 0.056)));
+      const mainFont = Math.max(15, Math.min(34, Math.round(R * 0.125)));
+      const subFont = Math.max(10, Math.min(18, Math.round(R * 0.068)));
+      const lineGap = Math.max(R * 0.155, mainFont * 0.94);
+
+      hctx.fillStyle = 'rgba(203, 213, 225, 0.75)';
+      hctx.font = `700 ${topFont}px system-ui, sans-serif`;
+      hctx.fillText(topLabel, hw * 0.5, hh * 0.5 - lineGap);
+
+      hctx.fillStyle = mainColor;
+      hctx.font = `800 ${mainFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      hctx.fillText(mainText, hw * 0.5, hh * 0.5);
+
+      hctx.fillStyle = 'rgba(226, 232, 240, 0.86)';
+      hctx.font = `700 ${subFont}px system-ui, sans-serif`;
+      hctx.fillText(subText, hw * 0.5, hh * 0.5 + lineGap);
+      hctx.restore();
+    }
+
+    ctx.drawImage(
+      this.hudCanvas,
+      cx - this.hudCssW * 0.5,
+      cy - this.hudCssH * 0.5,
+      this.hudCssW,
+      this.hudCssH
+    );
   }
 
   private drawJudgmentRing(
@@ -665,7 +835,6 @@ export class MaiRenderer {
       ctx.stroke();
     }
 
-    // Highlight active target sensor beads on the ring when pressed
     if (activeButtonMask !== 0) {
       ctx.fillStyle = '#38bdf8';
       ctx.strokeStyle = '#ffffff';
@@ -689,7 +858,6 @@ export class MaiRenderer {
     taps: RenderNote[],
     holds: RenderNote[]
   ): void {
-    // Collect visible EACH ring notes by rounded timestamp (2ms bucket)
     const buckets = new Map<number, RenderNote[]>();
     const addNote = (n: RenderNote) => {
       if (!n.is_each || n.progress < 0 || n.progress > 1.05) return;
@@ -709,9 +877,11 @@ export class MaiRenderer {
     ctx.lineWidth = Math.max(2.2, R * 0.016);
     for (const g of buckets.values()) {
       if (g.length < 2) continue;
-      const progress = g[0].progress;
-      const arcR = (0.2 + Math.max(0, Math.min(1, progress)) * 0.8) * R;
-      const alpha = Math.min(0.88, Math.max(0, progress * 1.5));
+      // Compute radius matching official spawn-then-fly curve (holds at 0.25R during spawn, then travels 0.25R -> 1.0R)
+      const p = g[0].progress;
+      const moveP = Math.max(0, (p - 0.25) / 0.75);
+      const arcR = (0.25 + Math.min(1, moveP) * 0.75) * R;
+      const alpha = Math.min(0.88, Math.max(0, p * 3.0));
       ctx.strokeStyle = `rgba(253, 224, 71, ${alpha.toFixed(2)})`;
 
       const buttons = [...new Set(g.map((n) => n.button % 8))].sort((a, b) => a - b);
@@ -726,91 +896,6 @@ export class MaiRenderer {
     }
   }
 
-  private drawSensorOverlay(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    R: number,
-    lo: number,
-    hi: number
-  ): void {
-    ctx.font = `600 ${Math.max(9, Math.round(R * 0.042))}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    for (let i = 0; i < this.sensors.length; i++) {
-      const s = this.sensors[i];
-      const active =
-        s.index < 32 ? ((lo >>> s.index) & 1) !== 0 : ((hi >>> (s.index - 32)) & 1) !== 0;
-      const sx = cx + s.x * R;
-      const sy = cy + s.y * R;
-      const rad = s.index === 16 ? R * 0.14 : R * 0.075;
-
-      ctx.beginPath();
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
-      ctx.fillStyle = active ? 'rgba(56, 189, 248, 0.28)' : 'rgba(148, 163, 184, 0.05)';
-      ctx.fill();
-      ctx.lineWidth = active ? 1.8 : 1;
-      ctx.strokeStyle = active ? 'rgba(56, 189, 248, 0.78)' : 'rgba(148, 163, 184, 0.14)';
-      ctx.stroke();
-
-      ctx.fillStyle = active ? '#e0f2fe' : 'rgba(148, 163, 184, 0.35)';
-      ctx.fillText(s.name, sx, sy);
-    }
-  }
-
-  private drawCenterHud(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    R: number,
-    snap: FrameSnapshot,
-    mode: CenterDisplayMode
-  ): void {
-    const sc = snap.score;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    let topLabel = 'ACHIEVEMENT';
-    let mainText = `${sc.achievement.toFixed(4)}%`;
-    let mainColor = '#f8fafc';
-    let subText = sc.combo > 0 ? `${sc.combo} COMBO` : sc.rank;
-
-    if (mode === 'ach_sub_101') {
-      topLabel = 'THEORETICAL MAX';
-      mainText = `${sc.achievement_sub_101.toFixed(4)}%`;
-      mainColor = sc.achievement_sub_101 >= 100.5 ? '#fde047' : '#f8fafc';
-      subText = sc.combo > 0 ? `${sc.combo} COMBO` : sc.clear_lamp;
-    } else if (mode === 'combo') {
-      topLabel = sc.clear_lamp === 'AP+' || sc.clear_lamp === 'AP' ? 'ALL PERFECT' : 'COMBO';
-      mainText = `${sc.combo}`;
-      mainColor = sc.clear_lamp.startsWith('AP') ? '#fde047' : '#38bdf8';
-      subText = `${sc.achievement.toFixed(2)}%`;
-    } else if (mode === 'dx_score') {
-      topLabel = `DX SCORE ${'✦'.repeat(sc.dx_stars)}`;
-      mainText = `${sc.dx_score} / ${sc.max_dx_score}`;
-      mainColor = '#4ade80';
-      subText = `${sc.achievement.toFixed(2)}%`;
-    }
-
-    const topFont = Math.max(9, Math.min(14, Math.round(R * 0.056)));
-    const mainFont = Math.max(15, Math.min(34, Math.round(R * 0.125)));
-    const subFont = Math.max(10, Math.min(18, Math.round(R * 0.068)));
-    const lineGap = Math.max(R * 0.155, mainFont * 0.94);
-
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
-    ctx.font = `700 ${topFont}px system-ui, sans-serif`;
-    ctx.fillText(topLabel, cx, cy - lineGap);
-
-    ctx.fillStyle = mainColor;
-    ctx.font = `800 ${mainFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.fillText(mainText, cx, cy);
-
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
-    ctx.font = `700 ${subFont}px system-ui, sans-serif`;
-    ctx.fillText(subText, cx, cy + lineGap);
-  }
-
   private drawTap(
     ctx: CanvasRenderingContext2D,
     cx: number,
@@ -821,9 +906,12 @@ export class MaiRenderer {
   ): void {
     const px = cx + note.x * R;
     const py = cy + note.y * R;
-    // Authentic maimai DX spawn growth: scales up smoothly from 0.35 -> 1.0 by progress 0.45, then holds full arcade size!
-    const spawnScale = Math.max(0.32, Math.min(1.0, 0.32 + Math.max(0, note.progress) * 1.45));
-    const alpha = Math.max(0, Math.min(1, (note.progress + 0.15) * 4.2));
+    // Official maimai DX spawn-then-fly: grows 0.2 -> 1.0 during p ∈ [0, 0.25], then travels at 100% full size!
+    const spawnScale =
+      note.progress < 0.25
+        ? Math.max(0.2, Math.min(1.0, 0.2 + (Math.max(0, note.progress) / 0.25) * 0.8))
+        : 1.0;
+    const alpha = Math.max(0, Math.min(1, (note.progress + 0.06) * 5.0));
 
     if (note.is_star) {
       const size = R * 0.285 * noteScale * spawnScale;
@@ -865,7 +953,6 @@ export class MaiRenderer {
       return;
     }
 
-    // Standard / EACH / Break Tap using official 122x122 PNG sprites!
     const size = R * 0.258 * noteScale * spawnScale;
     const tapKey: SkinKey = note.is_break
       ? 'tap_break'
@@ -908,9 +995,14 @@ export class MaiRenderer {
     note: RenderNote
   ): void {
     const a = BUTTON_ANGLES[note.button % 8];
-    const headR = (0.2 + Math.max(0, note.progress) * 0.8) * R;
-    const tailR = (0.2 + Math.max(0, note.tail_progress) * 0.8) * R;
-    const spawnScale = Math.max(0.38, Math.min(1.0, 0.38 + Math.max(0, note.progress) * 1.35));
+    const headMove = Math.max(0, Math.min(1, (note.progress - 0.25) / 0.75));
+    const tailMove = Math.max(0, Math.min(1, (note.tail_progress - 0.25) / 0.75));
+    const headR = (0.25 + headMove * 0.75) * R;
+    const tailR = (0.25 + tailMove * 0.75) * R;
+    const spawnScale =
+      note.progress < 0.25
+        ? Math.max(0.25, Math.min(1.0, 0.25 + (Math.max(0, note.progress) / 0.25) * 0.75))
+        : 1.0;
 
     const w = R * 0.258 * noteScale * spawnScale;
     const len = Math.max(w * 0.65, headR - tailR + w * 0.5);
@@ -936,7 +1028,6 @@ export class MaiRenderer {
 
     ctx.save();
     ctx.translate(cx, cy);
-    // `hold.png` is vertical (top-to-bottom); rotating by `a + PI/2` aligns its axis along the button ray!
     ctx.rotate(a + Math.PI / 2);
 
     const yTop = -midR - len * 0.5;
@@ -946,7 +1037,6 @@ export class MaiRenderer {
       }
       this.drawHold3Slice(ctx, img, -w * 0.5, yTop, w, len);
     } else {
-      // Crisp vector fallback
       ctx.fillStyle = isDropped ? 'rgba(148,163,184,0.4)' : 'rgba(255,92,168,0.45)';
       ctx.strokeStyle = isDropped ? '#94a3b8' : note.is_each ? '#facc15' : '#ff5ca8';
       ctx.lineWidth = 3;
@@ -956,7 +1046,6 @@ export class MaiRenderer {
       ctx.stroke();
     }
 
-    // Active glowing spark ring at head while holding
     if (note.is_holding) {
       ctx.beginPath();
       ctx.arc(0, -headR, w * 0.52, 0, Math.PI * 2);
@@ -979,13 +1068,10 @@ export class MaiRenderer {
     const capH = Math.min(dh * 0.48, dw * (HOLD_CAP_SRC / HOLD_SRC_W));
     const midH = Math.max(0, dh - capH * 2);
 
-    // Top cap
     ctx.drawImage(img, 0, 0, HOLD_SRC_W, HOLD_CAP_SRC, dx, dy, dw, capH);
-    // Stretchable center shaft
     if (midH > 0.5) {
       ctx.drawImage(img, 0, HOLD_CAP_SRC, HOLD_SRC_W, HOLD_MID_SRC, dx, dy + capH, dw, midH);
     }
-    // Bottom cap
     ctx.drawImage(
       img,
       0,
@@ -1021,7 +1107,6 @@ export class MaiRenderer {
     const chevW = chevH * (70 / 94);
     const baseAlpha = Math.max(0.18, note.slide_alpha);
 
-    // Draw WiFi side lanes + main slide track chevrons
     if (cached.wifiLeft.length > 0) {
       this.drawChevronList(
         ctx,
@@ -1065,7 +1150,6 @@ export class MaiRenderer {
       note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
     );
 
-    // Sweeping guide star once star tap arrives (slide_star_u >= 0)
     if (note.slide_star_u >= 0) {
       const sx = cx + note.x * R;
       const sy = cy + note.y * R;
@@ -1116,7 +1200,6 @@ export class MaiRenderer {
       ctx.save();
       ctx.translate(px, py);
       if (img) {
-        // `slide.png` chevron points LEFT (-X), so rotate by `angle + PI` to point forward!
         ctx.rotate(c.angle + Math.PI);
         ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
       } else {
@@ -1156,7 +1239,6 @@ export class MaiRenderer {
     ctx.save();
     ctx.translate(px, py);
 
-    // 1. Outer arcade border frame
     const borderImg = isHold
       ? this.skin.get(isDropped ? 'touchhold_off' : 'touchhold_border')
       : this.skin.get(note.is_each ? 'touch_border_each' : 'touch_border');
@@ -1171,7 +1253,6 @@ export class MaiRenderer {
       );
     }
 
-    // 2. 4 converging official Touch petals (`touch.png` / `touchhold_0..3.png` point UP)
     ctx.globalAlpha = isDropped ? 0.45 : Math.min(1, p * 2.4);
     const singlePetalImg = isHold
       ? null
@@ -1182,8 +1263,6 @@ export class MaiRenderer {
         ? this.skin.get(`touchhold_${k}` as SkinKey)
         : singlePetalImg;
       ctx.save();
-      // Place petal on all 4 sides pointing inward toward center (0,0):
-      // For TouchHold, match exact quadrant colors of touchhold_border.png (TR=Red, BR=Yellow, BL=Green, TL=Blue)
       ctx.rotate(isHold ? (-3 * Math.PI) / 4 + (k * Math.PI) / 2 : (k * Math.PI) / 2);
       if (petalImg) {
         ctx.drawImage(petalImg, -petalW * 0.5, spread - petalH * 0.5, petalW, petalH);
@@ -1199,7 +1278,6 @@ export class MaiRenderer {
       ctx.restore();
     }
 
-    // 3. Center target point
     ctx.globalAlpha = 1;
     const ptImg = this.skin.get(note.is_each ? 'touch_point_each' : 'touch_point');
     const ptSize = R * 0.068 * noteScale;
@@ -1212,7 +1290,6 @@ export class MaiRenderer {
       ctx.fill();
     }
 
-    // 4. TouchHold radial progress gauge
     if (isHold && (note.hold_ratio > 0 || note.is_holding)) {
       ctx.beginPath();
       ctx.arc(
@@ -1227,7 +1304,6 @@ export class MaiRenderer {
       ctx.stroke();
     }
 
-    // 5. Fireworks dashed halo
     if (note.has_fireworks) {
       ctx.beginPath();
       ctx.arc(0, 0, borderSize * 0.58, 0, Math.PI * 2);
@@ -1294,7 +1370,6 @@ export class MaiRenderer {
 
     ctx.globalAlpha = alpha;
 
-    // Radial hit burst ring (except Miss)
     if (eff.judgment !== 'Miss') {
       const burstR = R * (0.09 + t * (eff.is_break ? 0.3 : 0.21)) * noteScale;
       ctx.beginPath();
@@ -1304,7 +1379,6 @@ export class MaiRenderer {
       ctx.stroke();
     }
 
-    // Fireworks particle burst
     if (eff.has_fireworks) {
       const fwR = R * (0.12 + t * 0.44);
       const pr = Math.max(2, R * 0.02 * (1 - t));
@@ -1317,12 +1391,10 @@ export class MaiRenderer {
       }
     }
 
-    // Pull judgment text slightly inward from outer ring so it stays crisp and centered
     const pull = Math.hypot(eff.x, eff.y) > 0.7 ? 0.78 : 1.0;
     const tx = cx + eff.x * R * pull;
     const ty = cy + eff.y * R * pull - t * R * 0.04;
 
-    // Official Judgment PNG sprite (`223x82`) or fallback text
     const jImg = this.skin.get(judgeKey);
     const jW = R * (eff.is_break ? 0.40 : 0.35) * noteScale * popScale;
     const jH = jW * (82 / 223);
@@ -1336,7 +1408,6 @@ export class MaiRenderer {
       ctx.fillText(eff.judgment === 'CriticalPerfect' ? 'CRITICAL' : eff.label, tx, ty);
     }
 
-    // Official Break Score PNG (`2600`..`1000`)
     if (eff.is_break && eff.break_score > 0) {
       const bImg = this.skin.getBreakScore(eff.break_score);
       if (bImg) {
@@ -1346,7 +1417,6 @@ export class MaiRenderer {
       }
     }
 
-    // Official FAST / LATE PNG sprite
     if (
       showFastLate &&
       eff.fast_late !== 'Exact' &&
