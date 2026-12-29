@@ -1,0 +1,20 @@
+{
+  "name": "MaiTouch DX — Web maimai Practice",
+  "short_name": "MaiTouch DX",
+  "description": "Playable Rust+WASM maimai DX touch practice app with authentic 101.0000% DX scoring and simai support.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f6fb",
+  "theme_color": "#f4f6fb",
+  "categories": ["games", "music", "entertainment"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

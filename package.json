@@ -1,0 +1,22 @@
+{
+  "name": "maitouch-dx",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "dev": "vite",
+    "build": "vite build",
+    "build:all": "npm run build:wasm && vite build",
+    "build:web": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test:rust": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --manifest-path crates/maimai-engine/Cargo.toml"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

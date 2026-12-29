@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f6fb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="MaiTouch DX" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <title>MaiTouch DX — Web maimai 触控练习器</title>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Official maimai DX-Style Opening Splash / Attract Screen -->
+    <div id="dxSplashScreen" class="dx-splash-screen" role="button" tabindex="0" aria-label="点击开始进入 MaiTouch DX">
+      <div class="dx-splash-rays" aria-hidden="true"></div>
+      <div class="dx-splash-particles" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="dx-splash-center">
+        <div class="dx-splash-ring-wrap">
+          <svg class="dx-splash-ring-svg" viewBox="0 0 240 240" aria-hidden="true">
+            <defs>
+              <linearGradient id="splashPrism" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="50%" stop-color="#f472b6" />
+                <stop offset="100%" stop-color="#fde047" />
+              </linearGradient>
+            </defs>
+            <circle cx="120" cy="120" r="106" fill="none" stroke="url(#splashPrism)" stroke-width="10" stroke-dasharray="60 18" />
+            <circle cx="120" cy="120" r="88" fill="none" stroke="rgba(14,165,233,0.28)" stroke-width="2.5" stroke-dasharray="8 10" />
+            <g fill="#0ea5e9">
+              <circle cx="160" cy="23" r="5" /><circle cx="217" cy="80" r="5" />
+              <circle cx="217" cy="160" r="5" /><circle cx="160" cy="217" r="5" />
+              <circle cx="80" cy="217" r="5" /><circle cx="23" cy="160" r="5" />
+              <circle cx="23" cy="80" r="5" /><circle cx="80" cy="23" r="5" />
+            </g>
+          </svg>
+          <div class="dx-splash-emblem">
+            <div class="dx-splash-kicker">RUST · WASM · ARCADE TOUCH</div>
+            <div class="dx-splash-title">MaiTouch <em>DX</em></div>
+            <div class="dx-splash-ver">CiRCLE / PRiSM EDITION</div>
+          </div>
+        </div>
+        <div id="dxSplashStatus" class="dx-splash-prompt">TOUCH SCREEN TO START · 点击屏幕进入选歌</div>
+        <div class="dx-splash-hint">支持多点触控 · 官机 101.0000% 计分 · 圆形 BGA 同步</div>
+      </div>
+      <div id="dxSplashFooter" class="dx-site-footer dx-splash-footer hidden"></div>
+    </div>
+
+    <!-- Official maimai DX-Style Track Loading / Prism Shutter Overlay -->
+    <div id="dxTrackLoader" class="dx-track-loader hidden" aria-live="polite">
+      <div class="dx-shutter dx-shutter-left"></div>
+      <div class="dx-shutter dx-shutter-right"></div>
+      <div class="dx-loader-card">
+        <div class="dx-loader-track-row">
+          <span id="loaderTrackNum" class="dx-loader-track-badge">TRACK 01</span>
+          <span id="loaderChartType" class="dx-type-pill type-dx">DX</span>
+          <span id="loaderDiffPill" class="dx-lv-corner">MASTER 13+</span>
+        </div>
+        <div class="dx-loader-ring-box">
+          <div class="dx-loader-spinner"></div>
+          <img id="loaderJacket" class="dx-loader-jacket" src="./icon.svg" alt="" />
+        </div>
+        <div id="loaderTitle" class="dx-loader-title">Loading...</div>
+        <div id="loaderArtist" class="dx-loader-artist">-</div>
+        <div id="loaderMeta" class="dx-loader-meta">BPM - · 譜面制作 -</div>
+        <div class="dx-loader-progress-wrap">
+          <div id="loaderProgressBar" class="dx-loader-progress-bar"></div>
+        </div>
+        <div id="loaderStatusText" class="dx-loader-status">LOADING CHART &amp; AUDIO...</div>
+      </div>
+    </div>
+
+    <!-- Full-Screen Authentic maimai DX Song Select View -->
+    <section id="songSelectScreen" class="dx-select-screen">
+      <div class="dx-bg-rings" aria-hidden="true"></div>
+
+      <!-- Top Header: Brand + Official Sort + Search + Tools -->
+      <header class="dx-select-header">
+        <div class="dx-brand">
+          <span class="dx-brand-logo">MaiTouch <em>DX</em></span>
+          <span class="dx-brand-sub">SELECT MUSIC</span>
+        </div>
+
+        <div class="dx-toolbar">
+          <input id="dxSearchInput" class="dx-search-input" type="search" placeholder="搜索曲名 / 假名 / 曲师 / 谱师..." />
+          <select id="dxSortSelect" class="dx-select-ctrl" title="官机排序 (ソート)">
+            <option value="default">排序: 官机默认</option>
+            <option value="title_asc">排序: 曲名 (50音/A-Z)</option>
+            <option value="level_asc">排序: 等级 低→高</option>
+            <option value="level_desc">排序: 等级 高→低</option>
+            <option value="ach_desc">排序: 达成率 高→低</option>
+            <option value="ach_asc">排序: 达成率 低→高</option>
+            <option value="dx_desc">排序: DX Score 高→低</option>
+            <option value="bpm_desc">排序: BPM 高→低</option>
+            <option value="bpm_asc">排序: BPM 低→高</option>
+            <option value="ver_desc">排序: 收录版本 新→旧</option>
+            <option value="ver_asc">排序: 收录版本 旧→新</option>
+          </select>
+          <label class="dx-chip-check"><input id="dxFilterBga" type="checkbox" /> 仅BGA</label>
+          <button id="dxBtnPreviewToggle" class="dx-tool-btn active" type="button">🔊 试听</button>
+          <button id="dxBtnViewToggle" class="dx-tool-btn" type="button">▦ 网格</button>
+          <button id="dxBtnImport" class="dx-tool-btn" type="button">📥 导入</button>
+          <button id="dxBtnSettings" class="dx-tool-btn" type="button">⚙ 设置</button>
+        </div>
+      </header>
+
+      <!-- Official maimai DX Category Mode Switcher (分类方式: 曲风 / 等级 / 版本 / 评级 / 收藏 / 全曲) -->
+      <div class="dx-catmode-bar">
+        <div id="dxCatModeTabs" class="dx-catmode-tabs" role="tablist" aria-label="官机分类模式"></div>
+        <div id="dxFolderStats" class="dx-folder-stats"></div>
+      </div>
+
+      <!-- Dynamic Sub-Folder Tabs (Genres / 23 Levels / 21 Versions / Ranks / Local) -->
+      <nav id="dxGenreStrip" class="dx-genre-strip" aria-label="官机文件夹"></nav>
+
+      <!-- Main Carousel Stage (Swipe / Wheel / Arrow Keys) -->
+      <div id="dxCarouselWrap" class="dx-carousel-wrap">
+        <button id="dxPrevBtn" class="dx-nav-arrow dx-nav-left" type="button" aria-label="上一首">◀</button>
+        <div id="dxCarouselStage" class="dx-carousel-stage"></div>
+        <button id="dxNextBtn" class="dx-nav-arrow dx-nav-right" type="button" aria-label="下一首">▶</button>
+
+        <div class="dx-scrubber-bar">
+          <input id="dxScrubber" class="dx-scrubber" type="range" min="0" max="0" value="0" />
+          <span id="dxPosCounter" class="dx-pos-counter">0 / 0</span>
+        </div>
+      </div>
+
+      <!-- Alternative Fast Jacket Grid View -->
+      <div id="dxGridWrap" class="dx-grid-wrap hidden">
+        <div id="dxGridList" class="dx-grid-list"></div>
+        <div class="dx-grid-more-wrap">
+          <button id="dxGridMoreBtn" class="dx-tool-btn hidden" type="button">加载更多</button>
+        </div>
+      </div>
+
+      <div id="dxEmptyState" class="dx-empty-state hidden">没有符合条件的曲目，请清空搜索或切换分类</div>
+
+      <!-- Bottom Arcade Difficulty Bar + PLAY Dock -->
+      <footer class="dx-select-footer">
+        <div id="dxDiffBar" class="dx-diff-bar"></div>
+        <div class="dx-play-dock">
+          <button id="dxBtnAuto" class="dx-btn-auto" type="button">👁 AUTO 看谱</button>
+          <button id="dxBtnPlay" class="dx-btn-play" type="button">▶ PLAY 开始演奏</button>
+        </div>
+      </footer>
+      <div id="dxSiteFooter" class="dx-site-footer hidden"></div>
+    </section>
+
+    <!-- Play Stage Wrapper -->
+    <div id="playScreen" class="play-screen hidden">
+    <!-- Top Compact HUD Bar -->
+    <header class="top-bar">
+      <div class="song-meta">
+        <div class="song-title-row">
+          <button id="btnBackSelect" class="btn-icon btn-back-select" type="button" title="返回 maimai DX 选歌界面">◀ 选歌</button>
+          <span id="hudTitle" class="hud-title">Loading...</span>
+          <div id="diffTabs" class="diff-tabs"></div>
+        </div>
+        <div class="song-sub-row">
+          <span id="hudArtist" class="hud-sub">-</span>
+          <span class="dot">·</span>
+          <span id="hudBpm" class="hud-sub">BPM -</span>
+          <span class="dot">·</span>
+          <span id="hudPb" class="hud-pb">PB --</span>
+        </div>
+      </div>
+
+      <div class="live-score-pill" id="liveScorePill" title="点击切换圆心显示模式">
+        <span id="hudRank" class="rank-chip">D</span>
+        <span id="hudAch" class="ach-text">0.0000%</span>
+        <span id="hudFl" class="fl-chip">F:0 L:0</span>
+      </div>
+
+      <div class="top-actions">
+        <button id="btnLibrary" class="btn-icon" type="button" title="曲库与导入">曲库</button>
+        <button id="btnSettings" class="btn-icon" type="button" title="谱面与判定设置">设置</button>
+        <button id="btnFullscreen" class="btn-icon" type="button" title="全屏模式">全屏</button>
+        <button id="btnInstallPwa" class="btn-icon btn-accent hidden" type="button" title="安装为 PWA 应用">安装</button>
+      </div>
+    </header>
+
+    <!-- Main Full-Touch Circular Playfield -->
+    <main class="stage-wrap">
+      <canvas id="gameCanvas" class="game-canvas"></canvas>
+
+      <!-- Tap-to-Start / Pause Floating Overlay -->
+      <div id="startOverlay" class="start-overlay">
+        <button id="btnBigPlay" class="big-play-btn" type="button">
+          <span class="play-triangle">▶</span>
+          <span id="bigPlayText">点击开始练习</span>
+        </button>
+        <p class="hint-line">支持多点触控直接拍击圆环与屏幕分区 · 键盘支持 E/D/C/X/Z/A/Q/W 或 1-8</p>
+      </div>
+    </main>
+
+    <!-- Bottom Practice Control Bar -->
+    <footer class="bottom-bar">
+      <div class="seek-row">
+        <span id="timeCur" class="time-code">0:00</span>
+        <div class="seek-track-wrap">
+          <input id="seekSlider" class="seek-slider" type="range" min="0" max="100" step="0.05" value="0" />
+          <div id="loopHighlight" class="loop-highlight hidden"></div>
+        </div>
+        <span id="timeDur" class="time-code">0:00</span>
+      </div>
+
+      <div class="ctrl-row">
+        <div class="ctrl-group">
+          <button id="btnPlayPause" class="btn-ctrl btn-primary" type="button">▶ 播放</button>
+          <button id="btnRestart" class="btn-ctrl" type="button">↺ 重来</button>
+        </div>
+
+        <div class="ctrl-group">
+          <button id="btnLoopA" class="btn-ctrl" type="button" title="设为 A-B 循环起点">设A</button>
+          <button id="btnLoopB" class="btn-ctrl" type="button" title="设为 A-B 循环终点">设B</button>
+          <button id="btnLoopClear" class="btn-ctrl hidden" type="button">清循环</button>
+        </div>
+
+        <div class="ctrl-group">
+          <button id="btnSpeedCycle" class="btn-ctrl" type="button" title="切换倍速练习">1.00x</button>
+          <button id="btnAutoPlay" class="btn-ctrl" type="button" title="切换 AutoPlay 看谱 / 实机游玩">手打</button>
+          <button id="btnShowResult" class="btn-ctrl" type="button">结算</button>
+        </div>
+      </div>
+    </footer>
+    </div>
+
+    <!-- Modal: Chart Library & Importer -->
+    <div id="modalLibrary" class="modal-backdrop hidden">
+      <div class="modal-card modal-wide">
+        <div class="modal-header">
+          <h2>谱面曲库与导入</h2>
+          <button class="btn-close" data-close="modalLibrary" type="button">✕</button>
+        </div>
+        <div class="modal-tabs">
+          <button class="tab-btn active" data-tab="tabSongs" type="button">曲库列表</button>
+          <button class="tab-btn" data-tab="tabImport" type="button">本地导入 (.zip / simai)</button>
+          <button class="tab-btn" data-tab="tabRemote" type="button">远程静态源</button>
+        </div>
+
+        <div id="tabSongs" class="tab-panel">
+          <div class="library-filter-bar">
+            <input id="songSearchInput" class="text-input" type="search" placeholder="搜索曲名 / 曲师 / 曲目 ID（如 NIGHT OF FIRE、マトリョシカ）" />
+            <label class="toggle-item filter-check"><input id="filterBgaOnly" type="checkbox" /> 仅含 BGA</label>
+            <span id="songCountLabel" class="muted-note"></span>
+          </div>
+          <div id="songList" class="song-list"></div>
+          <div id="songMoreWrap" class="load-more-wrap hidden">
+            <button id="btnLoadMoreSongs" class="btn-ctrl" type="button">加载更多曲目</button>
+          </div>
+        </div>
+
+        <div id="tabImport" class="tab-panel hidden">
+          <div class="import-box" id="dropZone">
+            <p class="import-title">拖放或选择 Majdata / MaiViewer `.zip` 谱面包</p>
+            <p class="import-sub">自动识别压缩包内的 `maidata.txt`、`track.mp3/ogg`、`bg.jpg/png`，离线保存至浏览器 IndexedDB</p>
+            <label class="btn-ctrl btn-primary file-btn">
+              选择 .zip 文件
+              <input id="inputZip" type="file" accept=".zip,application/zip" multiple hidden />
+            </label>
+          </div>
+
+          <div class="divider"><span>或手动粘贴 / 选择 maidata.txt + 音频</span></div>
+
+          <div class="manual-import">
+            <div class="file-row">
+              <label class="btn-ctrl file-btn">
+                选择 maidata.txt
+                <input id="inputMaidataFile" type="file" accept=".txt,.simai" hidden />
+              </label>
+              <label class="btn-ctrl file-btn">
+                选择音频 (可选)
+                <input id="inputAudioFile" type="file" accept="audio/*" hidden />
+              </label>
+              <span id="selectedAudioName" class="muted-note">未选择音频（将使用内置节拍合成音）</span>
+            </div>
+            <textarea id="pasteSimai" class="simai-textarea" rows="6" placeholder="&title=My Practice&#10;&wholebpm=140&#10;&inote_5=&#10;(140){4}1,2,3,4,1-5[4:2],,E"></textarea>
+            <div class="manual-actions">
+              <button id="btnImportRaw" class="btn-ctrl btn-primary" type="button">导入并立即游玩</button>
+              <span id="importStatus" class="status-text"></span>
+            </div>
+          </div>
+        </div>
+
+        <div id="tabRemote" class="tab-panel hidden">
+          <p class="import-sub">
+            配置你的静态谱面库地址（例如上传至 OpenList 后通过直链访问的目录，需包含 `index.json` 并允许跨域 CORS）。
+          </p>
+          <div class="remote-row">
+            <input id="inputRemoteUrl" class="text-input" type="url" placeholder="https://your-static-cdn.example.com/maimai" />
+            <button id="btnFetchRemote" class="btn-ctrl btn-primary" type="button">拉取索引</button>
+          </div>
+          <p id="remoteStatus" class="status-text"></p>
+          <pre class="schema-hint">index.json 格式示例:
+[
+  {
+    "id": "song01",
+    "title": "曲名",
+    "artist": "曲师",
+    "bpm": 150,
+    "levels": [{ "slot": 5, "name": "MASTER", "level": "13+" }],
+    "maidata": "song01/maidata.txt",
+    "track": "song01/track.mp3",
+    "bg": "song01/bg.jpg",
+    "video": "song01/pv.mp4"
+  }
+]</pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Player & Judgment Settings -->
+    <div id="modalSettings" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>演奏与判定设置</h2>
+          <button class="btn-close" data-close="modalSettings" type="button">✕</button>
+        </div>
+        <div class="settings-body">
+          <div class="setting-row">
+            <label>外圈流速 (Note Speed)</label>
+            <input id="setNoteSpeed" type="range" min="1" max="15" step="0.25" />
+            <span id="valNoteSpeed" class="setting-val">6.50</span>
+          </div>
+          <div class="setting-row">
+            <label>内屏触控流速 (Touch Speed)</label>
+            <input id="setTouchSpeed" type="range" min="1" max="15" step="0.25" />
+            <span id="valTouchSpeed" class="setting-val">7.00</span>
+          </div>
+          <div class="setting-row">
+            <label>播放倍速 (Playback Speed)</label>
+            <input id="setPlaybackSpeed" type="range" min="0.25" max="1.5" step="0.05" />
+            <span id="valPlaybackSpeed" class="setting-val">1.00x</span>
+          </div>
+          <div class="setting-row">
+            <label>Timing A 视觉/音画偏移 (ms)</label>
+            <input id="setOffsetA" type="number" step="5" min="-300" max="300" class="num-input" />
+            <span class="setting-val">ms</span>
+          </div>
+          <div class="setting-row">
+            <label>Timing B 判定窗口偏移 (ms)</label>
+            <input id="setOffsetB" type="number" step="2" min="-150" max="150" class="num-input" />
+            <span class="setting-val">ms</span>
+          </div>
+          <div class="setting-row">
+            <label>背景压暗 (BG Dim)</label>
+            <input id="setBgDim" type="range" min="0.1" max="0.95" step="0.05" />
+            <span id="valBgDim" class="setting-val">65%</span>
+          </div>
+          <div class="setting-row">
+            <label>圆心显示模式</label>
+            <select id="setCenterDisplay" class="select-input">
+              <option value="ach_add">达成率 (0% → 101%)</option>
+              <option value="ach_sub_101">倒扣理论值 (101% →)</option>
+              <option value="combo">连击数 (Combo)</option>
+              <option value="dx_score">DX Score ✦</option>
+            </select>
+            <span></span>
+          </div>
+
+          <div class="toggle-grid">
+            <label class="toggle-item"><input id="setAutoPlay" type="checkbox" /> AutoPlay 看谱</label>
+            <label class="toggle-item"><input id="setHMirror" type="checkbox" /> 水平镜像 (H-Mirror)</label>
+            <label class="toggle-item"><input id="setVMirror" type="checkbox" /> 垂直镜像 (V-Mirror)</label>
+            <label class="toggle-item"><input id="setShowSensors" type="checkbox" /> 显示 34 触控分区</label>
+            <label class="toggle-item"><input id="setShowFastLate" type="checkbox" /> 显示 FAST / LATE</label>
+            <label class="toggle-item"><input id="setShowTouchPts" type="checkbox" /> 显示触控落点</label>
+            <label class="toggle-item"><input id="setShowBga" type="checkbox" /> 显示 BGA 视频</label>
+          </div>
+
+          <h3 class="sub-heading">音量调节</h3>
+          <div class="setting-row">
+            <label>音乐 BGM</label>
+            <input id="setVolBgm" type="range" min="0" max="1" step="0.05" />
+            <span id="valVolBgm" class="setting-val">75%</span>
+          </div>
+          <div class="setting-row">
+            <label>Answer 节拍音</label>
+            <input id="setVolAnswer" type="range" min="0" max="1" step="0.05" />
+            <span id="valVolAnswer" class="setting-val">55%</span>
+          </div>
+          <div class="setting-row">
+            <label>打击与绝赞音效</label>
+            <input id="setVolJudge" type="range" min="0" max="1" step="0.05" />
+            <span id="valVolJudge" class="setting-val">85%</span>
+          </div>
+          <div class="setting-row">
+            <label>Slide 星星滑条音效</label>
+            <input id="setVolSlide" type="range" min="0" max="1" step="0.05" />
+            <span id="valVolSlide" class="setting-val">80%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Official maimai DX Result Screen -->
+    <div id="modalResult" class="modal-backdrop hidden">
+      <div class="modal-card modal-wide">
+        <div class="modal-header">
+          <h2>演奏结算 · maimai DX Score</h2>
+          <button class="btn-close" data-close="modalResult" type="button">✕</button>
+        </div>
+        <div id="resultContent" class="result-body"></div>
+        <div class="result-actions">
+          <button id="btnResRetry" class="btn-ctrl btn-primary" type="button">↺ 再来一局</button>
+          <button id="btnResClose" class="btn-ctrl" type="button">继续练习</button>
+          <button id="btnResLibrary" class="btn-ctrl" type="button">切换曲目</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
