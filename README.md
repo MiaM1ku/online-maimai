@@ -50,3 +50,5 @@ npm run build:all
 | `VITE_MPS_TEXT` | 公安联网备案号（可选） |
 | `VITE_MPS_URL` | 公安备案跳转链接（默认 `https://beian.mps.gov.cn/`） |
 | `VITE_FOOTER_HTML` | 完全自定义页脚 HTML（设置后覆盖上面 5 项页脚字段） |
+| `VITE_UMAMI_SRC` | Umami 统计脚本地址（可选，与 `VITE_UMAMI_WEBSITE_ID` 配套） |
+| `VITE_UMAMI_WEBSITE_ID` | Umami 站点 ID（可选，配置后自动注入并上报游玩/结算/导入事件） |

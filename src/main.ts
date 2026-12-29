@@ -4,6 +4,7 @@ import { MaiAudioEngine } from './audio';
 import { MaiRenderer } from './renderer';
 import { MaiInputManager } from './input';
 import { MaiSongSelectView } from './songSelect';
+import { trackEvent } from './analytics';
 import { BUILTIN_SONGS } from './builtinCharts';
 import {
   deleteLocalSong,
@@ -225,6 +226,14 @@ class MaiTouchApp {
       await new Promise((r) => window.setTimeout(r, 420));
 
       loader.classList.add('opening');
+      trackEvent('song_start', {
+        song_id: song.id,
+        title: song.title,
+        difficulty: lvEntry?.name || String(slot),
+        level: lvEntry?.level || '?',
+        auto_play: this.settings.auto_play,
+        has_bga: Boolean(song.remoteVideoUrl || song.videoBlob),
+      });
       this.startPlayback();
       window.setTimeout(() => {
         loader.classList.add('hidden');
@@ -339,6 +348,7 @@ class MaiTouchApp {
     });
     byId('btnInstallPwa').addEventListener('click', async () => {
       if (this.deferredInstallPrompt?.prompt) {
+        trackEvent('pwa_install');
         await this.deferredInstallPrompt.prompt();
         this.deferredInstallPrompt = null;
         byId('btnInstallPwa').classList.add('hidden');
@@ -717,6 +727,18 @@ class MaiTouchApp {
       });
       this.updatePbLabel();
     }
+
+    trackEvent('song_finish', {
+      song_id: this.currentSong?.id || '',
+      title: this.chartInfo?.title || '',
+      difficulty: this.chartInfo?.difficulty_name || '',
+      level: this.chartInfo?.level || '',
+      achievement: Number(sc.achievement.toFixed(4)),
+      rank: sc.rank,
+      clear_lamp: sc.clear_lamp,
+      dx_score: sc.dx_score,
+      auto_play: this.settings.auto_play,
+    });
 
     const rowHtml = (name: string, c: { critical: number; perfect: number; great: number; good: number; miss: number }) => `
       <tr>
@@ -1111,6 +1133,7 @@ class MaiTouchApp {
         }
         await this.refreshLibrary();
         if (lastImported) {
+          trackEvent('chart_import', { source: 'zip' });
           status.textContent = `已导入「${lastImported.title}」`;
           byId('modalLibrary').classList.add('hidden');
           this.enterPlayScreen();
@@ -1154,6 +1177,7 @@ class MaiTouchApp {
       const text = byId<HTMLTextAreaElement>('pasteSimai').value;
       try {
         const song = await importRawMaidata(text, this.pendingAudioFile ?? undefined);
+        trackEvent('chart_import', { source: 'raw' });
         this.pendingAudioFile = null;
         byId('selectedAudioName').textContent = '未选择音频（将使用内置节拍合成音）';
         await this.refreshLibrary();
