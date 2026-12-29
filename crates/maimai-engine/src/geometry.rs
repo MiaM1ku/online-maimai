@@ -200,14 +200,14 @@ pub fn sensor_pos(sensor: u8) -> Point2 {
 /// at normalized coordinates `(x, y)` with capacitive contact radius `finger_radius`.
 pub fn hit_test_point(x: f32, y: f32, finger_radius: f32) -> u64 {
     let r = x.hypot(y);
-    if r > 1.48 {
+    if r > 2.15 {
         return 0;
     }
 
     let mut mask: u64 = 0;
 
     // 1. Primary nearest touch sensor inside the screen
-    if r <= 1.15 {
+    if r <= 1.22 {
         let mut best_sensor = 16u8;
         let mut best_d2 = f32::MAX;
         for s in 0..SENSOR_COUNT as u8 {
@@ -221,8 +221,8 @@ pub fn hit_test_point(x: f32, y: f32, finger_radius: f32) -> u64 {
         mask |= 1u64 << best_sensor;
 
         // Also activate sensors within physical finger contact radius (capacitive spread)
-        let r_sensor = (0.14 + finger_radius).powi(2);
-        let r_center = (0.21 + finger_radius).powi(2);
+        let r_sensor = (0.15 + finger_radius).powi(2);
+        let r_center = (0.22 + finger_radius).powi(2);
         for s in 0..SENSOR_COUNT as u8 {
             let p = sensor_pos(s);
             let d2 = (x - p.x).powi(2) + (y - p.y).powi(2);
@@ -234,8 +234,9 @@ pub fn hit_test_point(x: f32, y: f32, finger_radius: f32) -> u64 {
     }
 
     // 2. Outer ring buttons 0..8 (bits 33..41):
-    // Any touch in the outer A-ring or bezel (r >= 0.66) triggers the corresponding button sector!
-    if r >= 0.66 && r <= 1.45 {
+    // Generous arcade hit zone covering the outer A-ring, raised physical bezel buttons,
+    // AND outer screen margin (r in 0.56..2.10) so phone/tablet taps never miss in dead zones!
+    if r >= 0.56 && r <= 2.10 {
         let cw = (y.atan2(x) + FRAC_PI_2).rem_euclid(TAU);
         let btn = ((cw / FRAC_PI_4).floor() as u8) % 8;
         mask |= 1u64 << (33 + btn);

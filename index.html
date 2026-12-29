@@ -352,6 +352,11 @@
             <span class="setting-val">ms</span>
           </div>
           <div class="setting-row">
+            <label>音符大小 (Note Size)</label>
+            <input id="setNoteScale" type="range" min="0.75" max="1.40" step="0.05" />
+            <span id="valNoteScale" class="setting-val">1.05x</span>
+          </div>
+          <div class="setting-row">
             <label>背景压暗 (BG Dim)</label>
             <input id="setBgDim" type="range" min="0.1" max="0.95" step="0.05" />
             <span id="valBgDim" class="setting-val">65%</span>
@@ -375,6 +380,7 @@
             <label class="toggle-item"><input id="setShowFastLate" type="checkbox" /> 显示 FAST / LATE</label>
             <label class="toggle-item"><input id="setShowTouchPts" type="checkbox" /> 显示触控落点</label>
             <label class="toggle-item"><input id="setShowBga" type="checkbox" /> 显示 BGA 视频</label>
+            <label class="toggle-item"><input id="setShowFps" type="checkbox" /> 显示实时帧率 (FPS)</label>
           </div>
 
           <h3 class="sub-heading">音量调节</h3>

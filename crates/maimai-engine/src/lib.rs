@@ -69,6 +69,13 @@ impl WasmMaiEngine {
         serde_json::to_string(&info).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Returns precomputed slide polylines once per chart load/mirror change so per-frame
+    /// snapshots never re-serialize static slide geometry.
+    pub fn get_slide_paths(&self) -> Result<String, JsValue> {
+        let paths = self.inner.export_slide_paths();
+        serde_json::to_string(&paths).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Updates engine settings from a JSON string matching `EngineSettings`.
     pub fn update_settings(&mut self, settings_json: &str) -> Result<(), JsValue> {
         let s: EngineSettings =

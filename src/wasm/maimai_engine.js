@@ -163,6 +163,29 @@ export class WasmMaiEngine {
         }
     }
     /**
+     * Returns precomputed slide polylines once per chart load/mirror change so per-frame
+     * snapshots never re-serialize static slide geometry.
+     * @returns {string}
+     */
+    get_slide_paths() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmmaiengine_get_slide_paths(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Updates engine settings from a JSON string matching `EngineSettings`.
      * @param {string} settings_json
      */

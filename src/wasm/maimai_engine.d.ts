@@ -12,6 +12,11 @@ export class WasmMaiEngine {
    */
   get_chart_info(): string;
   /**
+   * Returns precomputed slide polylines once per chart load/mirror change so per-frame
+   * snapshots never re-serialize static slide geometry.
+   */
+  get_slide_paths(): string;
+  /**
    * Updates engine settings from a JSON string matching `EngineSettings`.
    */
   update_settings(settings_json: string): void;
@@ -41,6 +46,7 @@ export interface InitOutput {
   readonly __wbg_wasmmaiengine_free: (a: number, b: number) => void;
   readonly wasmmaiengine_get_chart_info: (a: number) => [number, number, number, number];
   readonly wasmmaiengine_get_sensor_layout: () => [number, number, number, number];
+  readonly wasmmaiengine_get_slide_paths: (a: number) => [number, number, number, number];
   readonly wasmmaiengine_load_maidata: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly wasmmaiengine_new: () => number;
   readonly wasmmaiengine_seek: (a: number, b: number) => void;

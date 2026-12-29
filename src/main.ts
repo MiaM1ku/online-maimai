@@ -69,6 +69,10 @@ class MaiTouchApp {
 
   private lastRafTime = 0;
   private isSeeking = false;
+  private lastHudRank = '';
+  private lastHudAch = '';
+  private lastHudFl = '';
+  private lastHudTimeStr = '';
   private trackCount = 0;
   private splashDismissed = false;
   private wakeLock: WakeLockSentinel | null = null;
@@ -401,6 +405,7 @@ class MaiTouchApp {
     this.currentSong = song;
     this.currentDiffSlot = resolvedSlot;
     this.chartInfo = JSON.parse(this.engine.get_chart_info()) as ChartInfo;
+    this.syncSlidePathsToRenderer();
 
     // Background image
     if (this.bgObjectUrl) {
@@ -472,6 +477,7 @@ class MaiTouchApp {
     this.resultShownForRun = false;
     this.chartInfo = JSON.parse(this.engine.select_difficulty(slot)) as ChartInfo;
     this.currentDiffSlot = slot;
+    this.syncSlidePathsToRenderer();
     this.audio.seek(0);
     this.engine.seek(0);
 
@@ -632,6 +638,15 @@ class MaiTouchApp {
     }
   }
 
+  private syncSlidePathsToRenderer(): void {
+    try {
+      const paths = JSON.parse(this.engine.get_slide_paths());
+      this.renderer.setSlidePaths(paths);
+    } catch {
+      this.renderer.setSlidePaths([]);
+    }
+  }
+
   private stepOnceAt(songTime: number): void {
     const snapJson = this.engine.step(songTime, 0, new Float32Array(0), 0);
     this.lastSnap = JSON.parse(snapJson) as FrameSnapshot;
@@ -669,9 +684,13 @@ class MaiTouchApp {
       this.updateLiveHud(snap);
 
       if (!this.isSeeking) {
-        const seek = byId<HTMLInputElement>('seekSlider');
-        seek.value = Math.min(dur, songTime).toFixed(2);
-        byId('timeCur').textContent = formatTime(songTime);
+        const timeStr = formatTime(songTime);
+        if (timeStr !== this.lastHudTimeStr) {
+          this.lastHudTimeStr = timeStr;
+          const seek = byId<HTMLInputElement>('seekSlider');
+          seek.value = Math.min(dur, songTime).toFixed(2);
+          byId('timeCur').textContent = timeStr;
+        }
       }
 
       // Auto-open Result modal at end of full song (when not A-B looping)
@@ -699,9 +718,20 @@ class MaiTouchApp {
 
   private updateLiveHud(snap: FrameSnapshot): void {
     const sc = snap.score;
-    byId('hudRank').textContent = sc.rank;
-    byId('hudAch').textContent = `${sc.achievement.toFixed(4)}%`;
-    byId('hudFl').textContent = `F:${sc.fast_count} L:${sc.late_count}`;
+    const ach = `${sc.achievement.toFixed(4)}%`;
+    const fl = `F:${sc.fast_count} L:${sc.late_count}`;
+    if (sc.rank !== this.lastHudRank) {
+      this.lastHudRank = sc.rank;
+      byId('hudRank').textContent = sc.rank;
+    }
+    if (ach !== this.lastHudAch) {
+      this.lastHudAch = ach;
+      byId('hudAch').textContent = ach;
+    }
+    if (fl !== this.lastHudFl) {
+      this.lastHudFl = fl;
+      byId('hudFl').textContent = fl;
+    }
   }
 
   private showResultModal(): void {
@@ -812,7 +842,10 @@ class MaiTouchApp {
     byId('modalResult').classList.remove('hidden');
 
     // Arcade Result Fanfare + Achievement count-up + Rank Slam animation!
-    this.audio.playResultFanfare(sc.achievement >= 97.0);
+    this.audio.playResultFanfare(
+      sc.achievement >= 97.0,
+      sc.clear_lamp === 'AP' || sc.clear_lamp === 'AP+'
+    );
     const achEl = document.getElementById('resultAchNum');
     const rankEl = document.getElementById('resultRankBadge');
     const targetAch = sc.achievement;
@@ -929,6 +962,7 @@ class MaiTouchApp {
         v_mirror: this.settings.v_mirror,
       })
     );
+    this.syncSlidePathsToRenderer();
     this.audio.updateVolumes(this.settings);
     this.audio.setPlaybackRate(this.settings.playback_speed);
     saveSettings(this.settings);
@@ -953,6 +987,9 @@ class MaiTouchApp {
     byId<HTMLInputElement>('setOffsetA').value = String(s.offset_a_ms);
     byId<HTMLInputElement>('setOffsetB').value = String(s.offset_b_ms);
 
+    byId<HTMLInputElement>('setNoteScale').value = String(s.note_scale);
+    byId('valNoteScale').textContent = `${s.note_scale.toFixed(2)}x`;
+
     byId<HTMLInputElement>('setBgDim').value = String(s.bg_dim);
     byId('valBgDim').textContent = `${Math.round(s.bg_dim * 100)}%`;
 
@@ -964,6 +1001,7 @@ class MaiTouchApp {
     byId<HTMLInputElement>('setShowFastLate').checked = s.show_fast_late;
     byId<HTMLInputElement>('setShowTouchPts').checked = s.show_touch_points;
     byId<HTMLInputElement>('setShowBga').checked = s.show_bga;
+    byId<HTMLInputElement>('setShowFps').checked = s.show_fps;
 
     byId<HTMLInputElement>('setVolBgm').value = String(s.vol_bgm);
     byId('valVolBgm').textContent = `${Math.round(s.vol_bgm * 100)}%`;
@@ -1231,6 +1269,12 @@ class MaiTouchApp {
       (v) => (this.settings.playback_speed = v)
     );
     bindRange(
+      'setNoteScale',
+      'valNoteScale',
+      (v) => `${v.toFixed(2)}x`,
+      (v) => (this.settings.note_scale = v)
+    );
+    bindRange(
       'setBgDim',
       'valBgDim',
       (v) => `${Math.round(v * 100)}%`,
@@ -1290,6 +1334,7 @@ class MaiTouchApp {
       this.settings.show_bga = c;
       this.syncBgaVideo(this.audio.getCurrentTime(), this.audio.getIsPlaying());
     });
+    bindCheck('setShowFps', (c) => (this.settings.show_fps = c));
   }
 }
 

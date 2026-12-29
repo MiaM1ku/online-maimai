@@ -1,10 +1,42 @@
 import type { PlayerSettings, SoundEvent } from './types';
 
+type SfxKey =
+  | 'answer'
+  | 'tap_perfect'
+  | 'tap_great'
+  | 'tap_good'
+  | 'tap_ex'
+  | 'break'
+  | 'break_tap'
+  | 'slide'
+  | 'slide_break'
+  | 'touch'
+  | 'touch_hanabi'
+  | 'track_start'
+  | 'all_perfect';
+
+const SFX_KEYS: SfxKey[] = [
+  'answer',
+  'tap_perfect',
+  'tap_great',
+  'tap_good',
+  'tap_ex',
+  'break',
+  'break_tap',
+  'slide',
+  'slide_break',
+  'touch',
+  'touch_hanabi',
+  'track_start',
+  'all_perfect',
+];
+
 /**
  * Low-latency WebAudio engine for MaiTouch DX:
  * - Plays imported MP3/OGG/WAV audio tracks with accurate seeking & playbackRate
  * - Generates clean procedural electronic BGM for built-in practice charts
- * - Synthesizes crisp zero-latency arcade hitsounds (Answer, Tap, Break, EX, Touch, Slide, Firework)
+ * - Plays official arcade hitsound samples (`./sfx/*.mp3`) with zero-latency WebAudio buffers
+ *   and seamless procedural fallback while buffers decode
  */
 export class MaiAudioEngine {
   private ctx: AudioContext | null = null;
@@ -12,6 +44,8 @@ export class MaiAudioEngine {
   private trackSource: AudioBufferSourceNode | null = null;
   private bgmGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private sfxBuffers = new Map<SfxKey, AudioBuffer>();
+  private sfxLoadStarted = false;
 
   private isPlaying = false;
   private playbackRate = 1.0;
@@ -50,7 +84,40 @@ export class MaiAudioEngine {
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
+    if (!this.sfxLoadStarted) {
+      this.sfxLoadStarted = true;
+      void this.preloadSfxBuffers(this.ctx);
+    }
     return this.ctx;
+  }
+
+  private async preloadSfxBuffers(ctx: AudioContext): Promise<void> {
+    await Promise.all(
+      SFX_KEYS.map(async (key) => {
+        try {
+          const resp = await fetch(`./sfx/${key}.mp3`);
+          if (!resp.ok) return;
+          const arr = await resp.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(arr);
+          this.sfxBuffers.set(key, decoded);
+        } catch {
+          // Graceful fallback to WebAudio synth
+        }
+      })
+    );
+  }
+
+  private playSample(key: SfxKey, t: number, gain: number): boolean {
+    if (!this.ctx || !this.sfxGain) return false;
+    const buf = this.sfxBuffers.get(key);
+    if (!buf) return false;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.value = Math.max(0, Math.min(1.5, gain));
+    src.connect(g).connect(this.sfxGain);
+    src.start(t);
+    return true;
   }
 
   public updateVolumes(s: PlayerSettings): void {
@@ -230,37 +297,75 @@ export class MaiAudioEngine {
       switch (ev) {
         case 'Answer':
           if (this.settings.vol_answer > 0.01) {
-            this.playAnswer(now, this.settings.vol_answer * 0.25);
+            if (!this.playSample('answer', now, this.settings.vol_answer * 0.72)) {
+              this.playAnswer(now, this.settings.vol_answer * 0.25);
+            }
           }
           break;
         case 'Tap':
           if (this.settings.vol_judge > 0.01) {
-            this.playTap(now, this.settings.vol_judge * 0.32);
+            if (!this.playSample('tap_perfect', now, this.settings.vol_judge * 0.85)) {
+              this.playTap(now, this.settings.vol_judge * 0.32);
+            }
+          }
+          break;
+        case 'TapGreat':
+          if (this.settings.vol_judge > 0.01) {
+            if (!this.playSample('tap_great', now, this.settings.vol_judge * 0.82)) {
+              this.playTap(now, this.settings.vol_judge * 0.28);
+            }
+          }
+          break;
+        case 'TapGood':
+          if (this.settings.vol_judge > 0.01) {
+            if (!this.playSample('tap_good', now, this.settings.vol_judge * 0.8)) {
+              this.playTap(now, this.settings.vol_judge * 0.24);
+            }
           }
           break;
         case 'Ex':
           if (this.settings.vol_judge > 0.01) {
-            this.playEx(now, this.settings.vol_judge * 0.34);
+            if (!this.playSample('tap_ex', now, this.settings.vol_judge * 0.9)) {
+              this.playEx(now, this.settings.vol_judge * 0.34);
+            }
           }
           break;
         case 'Break':
           if (this.settings.vol_judge > 0.01) {
-            this.playBreak(now, this.settings.vol_judge * 0.42);
+            const p1 = this.playSample('break_tap', now, this.settings.vol_judge * 0.95);
+            const p2 = this.playSample('break', now, this.settings.vol_judge * 0.95);
+            if (!p1 && !p2) {
+              this.playBreak(now, this.settings.vol_judge * 0.42);
+            }
           }
           break;
         case 'Touch':
           if (this.settings.vol_judge > 0.01) {
-            this.playTouch(now, this.settings.vol_judge * 0.28);
+            if (!this.playSample('touch', now, this.settings.vol_judge * 0.85)) {
+              this.playTouch(now, this.settings.vol_judge * 0.28);
+            }
           }
           break;
         case 'Slide':
           if (this.settings.vol_slide > 0.01) {
-            this.playSlide(now, this.settings.vol_slide * 0.28);
+            if (!this.playSample('slide', now, this.settings.vol_slide * 0.82)) {
+              this.playSlide(now, this.settings.vol_slide * 0.28);
+            }
+          }
+          break;
+        case 'SlideBreak':
+          if (this.settings.vol_slide > 0.01) {
+            const p1 = this.playSample('slide_break', now, this.settings.vol_slide * 0.92);
+            if (!p1) {
+              this.playSlide(now, this.settings.vol_slide * 0.32);
+            }
           }
           break;
         case 'Firework':
           if (this.settings.vol_judge > 0.01) {
-            this.playFirework(now, this.settings.vol_judge * 0.24);
+            if (!this.playSample('touch_hanabi', now, this.settings.vol_judge * 0.78)) {
+              this.playFirework(now, this.settings.vol_judge * 0.24);
+            }
           }
           break;
         case 'Miss':
@@ -545,6 +650,9 @@ export class MaiAudioEngine {
   public playTrackStart(): void {
     const ctx = this.ensureContext();
     if (!this.sfxGain) return;
+    if (this.playSample('track_start', ctx.currentTime, 0.78)) {
+      return;
+    }
     const t = ctx.currentTime;
     // Rising prism sweep + chime
     const notes = [587.33, 739.99, 880.0, 1174.66, 1479.98];
@@ -562,9 +670,12 @@ export class MaiAudioEngine {
     });
   }
 
-  public playResultFanfare(isHighRank: boolean): void {
+  public playResultFanfare(isHighRank: boolean, isAllPerfect = false): void {
     const ctx = this.ensureContext();
     if (!this.sfxGain) return;
+    if (isAllPerfect && this.playSample('all_perfect', ctx.currentTime, 0.85)) {
+      return;
+    }
     const t = ctx.currentTime;
     const chord = isHighRank
       ? [523.25, 659.25, 783.99, 987.77, 1318.51, 1567.98]

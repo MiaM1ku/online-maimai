@@ -4,6 +4,7 @@ export const memory: WebAssembly.Memory;
 export const __wbg_wasmmaiengine_free: (a: number, b: number) => void;
 export const wasmmaiengine_get_chart_info: (a: number) => [number, number, number, number];
 export const wasmmaiengine_get_sensor_layout: () => [number, number, number, number];
+export const wasmmaiengine_get_slide_paths: (a: number) => [number, number, number, number];
 export const wasmmaiengine_load_maidata: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmmaiengine_new: () => number;
 export const wasmmaiengine_seek: (a: number, b: number) => void;

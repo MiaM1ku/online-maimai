@@ -10,10 +10,13 @@ use serde::{Deserialize, Serialize};
 pub enum SoundEvent {
     Answer,
     Tap,
+    TapGreat,
+    TapGood,
     Break,
     Ex,
     Touch,
     Slide,
+    SlideBreak,
     Firework,
     Miss,
 }
@@ -129,9 +132,12 @@ pub struct RenderNote {
     pub slide_cleared_u: f32,
     /// For Slide: fade-in alpha `0.0..1.0`
     pub slide_alpha: f32,
-    /// For Slide: sampled polyline points `[x0, y0, x1, y1, ...]`
-    pub slide_points: Vec<f32>,
-    /// For WiFi Slide: optional left & right lane polylines
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlidePathExport {
+    pub id: u32,
+    pub points: Vec<f32>,
     pub wifi_left: Vec<f32>,
     pub wifi_right: Vec<f32>,
 }
@@ -239,6 +245,43 @@ impl GameEngine {
             }
         }
         Ok(())
+    }
+
+    pub fn export_slide_paths(&self) -> Vec<SlidePathExport> {
+        let mut out = Vec::new();
+        for note in &self.chart.notes {
+            if note.kind != NoteKind::Slide {
+                continue;
+            }
+            if let Some(path) = &note.slide_path {
+                let mut points = Vec::with_capacity(path.points.len() * 2);
+                for p in &path.points {
+                    points.push(p.x);
+                    points.push(p.y);
+                }
+                let mut wifi_left = Vec::new();
+                let mut wifi_right = Vec::new();
+                if let Some((l, r)) = &path.wifi_side_lanes {
+                    wifi_left.reserve(l.len() * 2);
+                    wifi_right.reserve(r.len() * 2);
+                    for p in l {
+                        wifi_left.push(p.x);
+                        wifi_left.push(p.y);
+                    }
+                    for p in r {
+                        wifi_right.push(p.x);
+                        wifi_right.push(p.y);
+                    }
+                }
+                out.push(SlidePathExport {
+                    id: note.id,
+                    points,
+                    wifi_left,
+                    wifi_right,
+                });
+            }
+        }
+        out
     }
 
     fn set_chart(&mut self, chart: ParsedChart) {
@@ -403,7 +446,11 @@ impl GameEngine {
                     NoteKind::Slide => {
                         let slide_start = note.time + note.slide_delay;
                         if now >= slide_start {
-                            sounds.push(SoundEvent::Slide);
+                            sounds.push(if note.is_break {
+                                SoundEvent::SlideBreak
+                            } else {
+                                SoundEvent::Slide
+                            });
                             self.states[i] = NoteRuntime::ActiveSlide {
                                 cleared_checkpoints: 0,
                             };
@@ -684,7 +731,7 @@ impl GameEngine {
                         let prev_cleared = *cleared_checkpoints;
 
                         // Check if any active finger hits the next checkpoint (or skips 1 ahead, matching arcade!)
-                        let radius_sq = 0.25f32 * 0.25f32;
+                        let radius_sq = 0.28f32 * 0.28f32;
                         let mut advanced = true;
                         while advanced && *cleared_checkpoints < total_cp {
                             advanced = false;
@@ -701,7 +748,11 @@ impl GameEngine {
                         }
 
                         if prev_cleared == 0 && *cleared_checkpoints > 0 {
-                            sounds.push(SoundEvent::Slide);
+                            sounds.push(if note.is_break {
+                                SoundEvent::SlideBreak
+                            } else {
+                                SoundEvent::Slide
+                            });
                         }
 
                         // Completed all checkpoints!
@@ -830,9 +881,6 @@ impl GameEngine {
                         slide_star_u: 0.0,
                         slide_cleared_u: 0.0,
                         slide_alpha: 1.0,
-                        slide_points: Vec::new(),
-                        wifi_left: Vec::new(),
-                        wifi_right: Vec::new(),
                     });
                 }
                 NoteKind::Hold => {
@@ -872,9 +920,6 @@ impl GameEngine {
                         slide_star_u: 0.0,
                         slide_cleared_u: 0.0,
                         slide_alpha: 1.0,
-                        slide_points: Vec::new(),
-                        wifi_left: Vec::new(),
-                        wifi_right: Vec::new(),
                     });
                 }
                 NoteKind::Touch | NoteKind::TouchHold => {
@@ -916,9 +961,6 @@ impl GameEngine {
                         slide_star_u: 0.0,
                         slide_cleared_u: 0.0,
                         slide_alpha: 1.0,
-                        slide_points: Vec::new(),
-                        wifi_left: Vec::new(),
-                        wifi_right: Vec::new(),
                     });
                 }
                 NoteKind::Slide => {
@@ -937,30 +979,12 @@ impl GameEngine {
                         ((now - slide_start) / note.slide_duration.max(0.01)).clamp(0.0, 1.0) as f32
                     };
 
-                    let mut slide_points = Vec::new();
-                    let mut wifi_left = Vec::new();
-                    let mut wifi_right = Vec::new();
                     let mut star_x = 0.0f32;
                     let mut star_y = 0.0f32;
                     let mut star_angle = 0.0f32;
                     let mut cleared_u = 0.0f32;
 
                     if let Some(path) = &note.slide_path {
-                        slide_points.reserve(path.points.len() * 2);
-                        for p in &path.points {
-                            slide_points.push(p.x);
-                            slide_points.push(p.y);
-                        }
-                        if let Some((l, r)) = &path.wifi_side_lanes {
-                            for p in l {
-                                wifi_left.push(p.x);
-                                wifi_left.push(p.y);
-                            }
-                            for p in r {
-                                wifi_right.push(p.x);
-                                wifi_right.push(p.y);
-                            }
-                        }
                         let (sp, ang) = path.sample_at(slide_star_u.max(0.0));
                         star_x = sp.x;
                         star_y = sp.y;
@@ -995,9 +1019,6 @@ impl GameEngine {
                         slide_star_u,
                         slide_cleared_u: cleared_u,
                         slide_alpha,
-                        slide_points,
-                        wifi_left,
-                        wifi_right,
                     });
                 }
             }
@@ -1024,8 +1045,18 @@ fn emit_hit_sound(note: &ChartNote, j: Judgment, sounds: &mut Vec<SoundEvent>) {
                     sounds.push(SoundEvent::Firework);
                 }
             }
-            NoteKind::Slide => sounds.push(SoundEvent::Slide),
-            _ => sounds.push(SoundEvent::Tap),
+            NoteKind::Slide => sounds.push(if note.is_break {
+                SoundEvent::SlideBreak
+            } else {
+                SoundEvent::Slide
+            }),
+            _ => match j {
+                Judgment::Good => sounds.push(SoundEvent::TapGood),
+                Judgment::GreatHigh | Judgment::GreatMid | Judgment::GreatLow => {
+                    sounds.push(SoundEvent::TapGreat)
+                }
+                _ => sounds.push(SoundEvent::Tap),
+            },
         }
     }
 }

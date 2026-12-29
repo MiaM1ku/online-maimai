@@ -15,10 +15,13 @@ export type FastLate = 'Exact' | 'Fast' | 'Late';
 export type SoundEvent =
   | 'Answer'
   | 'Tap'
+  | 'TapGreat'
+  | 'TapGood'
   | 'Break'
   | 'Ex'
   | 'Touch'
   | 'Slide'
+  | 'SlideBreak'
   | 'Firework'
   | 'Miss';
 
@@ -77,7 +80,11 @@ export interface RenderNote {
   slide_star_u: number;
   slide_cleared_u: number;
   slide_alpha: number;
-  slide_points: number[];
+}
+
+export interface SlidePathExport {
+  id: number;
+  points: number[];
   wifi_left: number[];
   wifi_right: number[];
 }
@@ -159,6 +166,8 @@ export interface PlayerSettings {
   show_fast_late: boolean;
   show_touch_points: boolean;
   show_bga: boolean;
+  show_fps: boolean;
+  note_scale: number;
   bg_dim: number;
   center_display: CenterDisplayMode;
   vol_bgm: number;
@@ -185,6 +194,8 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   show_fast_late: true,
   show_touch_points: true,
   show_bga: true,
+  show_fps: true,
+  note_scale: 1.05,
   bg_dim: 0.65,
   center_display: 'ach_add',
   vol_bgm: 0.75,
