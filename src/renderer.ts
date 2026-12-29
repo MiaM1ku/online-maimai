@@ -83,8 +83,8 @@ export class MaiRenderer {
     }
     this.centerX = w / 2;
     this.centerY = h / 2;
-    // Leave generous room for the outer 8-button cabinet bezel (up to ~1.22R)
-    this.ringRadius = Math.min(w, h) * 0.39;
+    // Leave clean room for the 1.24R white bezel; fill full width cleanly on portrait phones!
+    this.ringRadius = Math.min(w, h) * (w < h ? 0.398 : 0.39);
   }
 
   /** Converts client (screen) coordinates into normalized ring coordinates (r = 1.0 at judgment ring). */
@@ -508,17 +508,22 @@ export class MaiRenderer {
       subText = `${sc.achievement.toFixed(2)}%`;
     }
 
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
-    ctx.font = `700 ${Math.max(10, R * 0.052)}px system-ui, sans-serif`;
-    ctx.fillText(topLabel, cx, cy - R * 0.13);
+    const topFont = Math.max(9, Math.min(14, R * 0.055));
+    const mainFont = Math.max(14, Math.min(34, R * 0.125));
+    const subFont = Math.max(10, Math.min(18, R * 0.068));
+    const lineGap = Math.max(R * 0.155, mainFont * 0.92);
+
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
+    ctx.font = `700 ${topFont}px system-ui, sans-serif`;
+    ctx.fillText(topLabel, cx, cy - lineGap);
 
     ctx.fillStyle = mainColor;
-    ctx.font = `800 ${Math.max(18, R * 0.125)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = `800 ${mainFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.fillText(mainText, cx, cy);
 
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
-    ctx.font = `700 ${Math.max(11, R * 0.068)}px system-ui, sans-serif`;
-    ctx.fillText(subText, cx, cy + R * 0.13);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+    ctx.font = `700 ${subFont}px system-ui, sans-serif`;
+    ctx.fillText(subText, cx, cy + lineGap);
     ctx.restore();
   }
 

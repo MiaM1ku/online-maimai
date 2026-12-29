@@ -181,7 +181,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   auto_play: false,
   h_mirror: false,
   v_mirror: false,
-  show_sensors: true,
+  show_sensors: false,
   show_fast_late: true,
   show_touch_points: true,
   show_bga: true,
