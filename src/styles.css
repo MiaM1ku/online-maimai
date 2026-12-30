@@ -2449,6 +2449,37 @@ textarea {
   width: min(720px, 100%);
 }
 
+.entry-notice {
+  z-index: 130; /* above .dx-splash-screen (120) */
+}
+
+.entry-notice .modal-card {
+  width: min(420px, 100%);
+}
+
+.entry-notice-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+
+.entry-notice-body p {
+  margin: 0 0 10px;
+}
+
+.entry-notice-body a {
+  color: #0369a1;
+}
+
+.entry-notice-body .btn-ctrl {
+  width: 100%;
+  margin-top: 6px;
+  padding: 11px 12px;
+  font-size: 14px;
+}
+
 .modal-header {
   display: flex;
   align-items: center;

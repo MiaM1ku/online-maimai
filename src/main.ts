@@ -6,6 +6,7 @@ import { MaiInputManager } from './input';
 import { MaiSongSelectView } from './songSelect';
 import { ArcadeTransitions } from './arcadeTransitions';
 import { trackEvent } from './analytics';
+import { showEntryNotice } from './notice';
 import { resolveMediaRoute } from './geoRoute';
 import { BUILTIN_SONGS } from './builtinCharts';
 import {
@@ -1406,6 +1407,8 @@ class MaiTouchApp {
     bindCheck('setShowFps', (c) => (this.settings.show_fps = c));
   }
 }
+
+showEntryNotice();
 
 const app = new MaiTouchApp();
 app.boot().catch((err) => {
