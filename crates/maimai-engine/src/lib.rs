@@ -782,6 +782,60 @@ E
     }
 
     #[test]
+    fn test_touch_official_speed_single_consume_and_slide_star_handoff() {
+        // 1. Official Touch approach duration at speed 7.0 is ~0.500s (not 4.8/7 = 0.686s)
+        let s = crate::engine::EngineSettings::default();
+        let touch_sec = s.touch_approach_sec();
+        assert!(
+            (touch_sec - 0.500).abs() < 0.015,
+            "expected ~0.500s at touch_speed=7.0, got {}",
+            touch_sec
+        );
+
+        // 2. Single rising tap on C must NOT double-eat consecutive Touch notes on C,
+        //    and holding a finger down on C must NOT auto-trigger the second Touch note!
+        let md_touch = "&title=TouchJack\n&wholebpm=120\n&first=1.0\n&inote_5=(120){16}C,C,,,E";
+        let mut eng = GameEngine::new();
+        eng.load_maidata(md_touch, 5).unwrap();
+        // Tap C at t = 1.00 (hits 1st C at 1.00; 2nd C is at 1.125 which is inside -150ms window!)
+        let tap_c = [0.0f32, 0.0, 0.0, 0.0, 1.0];
+        let s1 = eng.step_rich(1.00, 1.0 / 60.0, &tap_c, 0);
+        assert_eq!(s1.score.touch.critical, 1, "single tap must hit ONLY 1st C Touch!");
+        // Keep finger held at t = 1.13 (delta > 0 for 2nd C): must NOT auto-trigger!
+        let hold_c = [0.0f32, 0.0, 0.0, 0.0, 0.0];
+        let s2 = eng.step_rich(1.13, 1.0 / 60.0, &hold_c, 0);
+        assert_eq!(s2.score.touch.critical, 1, "resting finger must NOT auto-eat 2nd C Touch!");
+        // Release & tap again at t = 1.16 -> hits 2nd C cleanly!
+        let _ = eng.step_rich(1.145, 1.0 / 60.0, &[], 0);
+        let s3 = eng.step_rich(1.16, 1.0 / 60.0, &tap_c, 0);
+        assert_eq!(s3.score.touch.critical, 2, "fresh tap must hit 2nd C Touch!");
+
+        // 3. Star Tap spin speed scales with following slide duration, and Slide guide star
+        //    grows during [note.time, slide_start] & points along track tangent (and hides for `?`)
+        let md_star = "&title=StarTest\n&wholebpm=120\n&first=2.0\n&inote_5=(120){4}1-5[4:1],,1?-5[4:1],,E";
+        let mut es = GameEngine::new();
+        es.load_maidata(md_star, 5).unwrap();
+        // At t = 2.25 (halfway through 0.5s 1-beat delay of headed `1-5`): guide star grows (`hold_ratio ≈ 0.5`)
+        let snap_wait = es.step_rich(2.25, 1.0 / 60.0, &[], 0);
+        let sl_headed = snap_wait
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Slide && (n.time - 2.0).abs() < 1e-3)
+            .unwrap();
+        assert_eq!(sl_headed.slide_star_u, 0.0);
+        assert!((sl_headed.hold_ratio - 0.5).abs() < 0.05);
+
+        // At t = 3.25 (halfway through 0.5s delay of no-head `1?-5` at t=3.0): waiting star MUST be hidden (`-1.0`)
+        let snap_nohead = es.step_rich(3.25, 1.0 / 60.0, &[], 0);
+        let sl_nohead = snap_nohead
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Slide && (n.time - 3.0).abs() < 1e-3)
+            .unwrap();
+        assert_eq!(sl_nohead.slide_star_u, -1.0, "no-head `?` slide must not show waiting star");
+    }
+
+    #[test]
     fn test_autoplay_reaches_101() {
         let maidata = "&title=Auto\n&wholebpm=120\n&inote_5=(120){4}1,2h[4:1],1-5[4:1],1w5[4:2],3b,C,E";
         let mut eng = GameEngine::new();

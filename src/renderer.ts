@@ -1081,7 +1081,14 @@ export class MaiRenderer {
     const alpha = Math.max(0, Math.min(1, (note.progress + 0.06) * 5.0));
 
     if (note.is_star) {
-      const size = R * 0.285 * noteScale * spawnScale;
+      // Fade out an unjudged Tap Star cleanly past the judgment line so it never double-draws
+      // over the growing Slide guide star at r = 1.0.
+      const starAlpha =
+        note.progress > 1.02
+          ? alpha * Math.max(0, 1 - (note.progress - 1.02) / 0.12)
+          : alpha;
+      if (starAlpha <= 0.01) return;
+      const size = R * 0.2625 * noteScale * spawnScale;
       const isDouble = this.doubleStarKeys.has(
         `${note.button}:${Math.round(note.time * 200)}`
       );
@@ -1100,7 +1107,7 @@ export class MaiRenderer {
       const exImg = note.is_ex ? this.skin.get('star_ex') : null;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = starAlpha;
       ctx.translate(px, py);
       ctx.rotate(note.star_angle);
       if (exImg) {
@@ -1263,68 +1270,78 @@ export class MaiRenderer {
     const cached = this.slideCache.get(note.id);
     if (!cached) return;
 
-    const baseAlpha = Math.max(0.18, note.slide_alpha);
+    const baseAlpha = Math.max(0, Math.min(1, note.slide_alpha));
 
     if (cached.isWifi) {
       // Official 11-bar expanding maimai DX WiFi fan (`wifi_0..10.png`, `wifi_each_*`, `wifi_break_*`)!
       const variant = note.is_break ? 'break' : note.is_each ? 'each' : 'normal';
       const fallbackColor = note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8';
-      ctx.globalAlpha = baseAlpha;
-      for (let i = 0; i < cached.wifiBars.length; i++) {
-        const bar = cached.wifiBars[i];
-        if (bar.u < note.slide_cleared_u) continue;
-        const img = this.skin.getWifi(variant, bar.index);
-        const bx = cx + bar.x * R;
-        const by = cy + bar.y * R;
-        const dw = bar.dwNorm * R;
-        const dh = bar.dhNorm * R;
-        ctx.save();
-        ctx.translate(bx, by);
-        ctx.rotate(bar.rad);
-        if (img) {
-          ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
-        } else {
-          ctx.strokeStyle = fallbackColor;
-          ctx.lineWidth = Math.max(3, R * 0.025);
-          ctx.beginPath();
-          ctx.moveTo(-dw * 0.45, dh * 0.3);
-          ctx.lineTo(0, dh * 0.3);
-          ctx.lineTo(dw * 0.45, -dh * 0.35);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-      ctx.globalAlpha = 1;
-
-      // Official 3 synchronized sweeping WiFi stars (left, center, right fan lanes)!
-      if (note.slide_star_u >= 0) {
-        const u = Math.max(0, Math.min(1, note.slide_star_u));
-        const starSize = R * 0.27 * noteScale * (u > 0 ? 1.04 : 0.92);
-        const starKey: SkinKey = note.is_break
-          ? 'star_break'
-          : note.is_each
-          ? 'star_each'
-          : 'star';
-        const starImg = this.skin.get(starKey);
-        const targets: ReadonlyArray<[number, number]> = [
-          [cached.wifiLeftEndX, cached.wifiLeftEndY],
-          [cached.wifiCenterEndX, cached.wifiCenterEndY],
-          [cached.wifiRightEndX, cached.wifiRightEndY],
-        ];
-        for (let k = 0; k < 3; k++) {
-          const [ex, ey] = targets[k];
-          const sx = cx + (cached.wifiStartX + (ex - cached.wifiStartX) * u) * R;
-          const sy = cy + (cached.wifiStartY + (ey - cached.wifiStartY) * u) * R;
+      if (baseAlpha > 0.005) {
+        ctx.globalAlpha = baseAlpha;
+        for (let i = 0; i < cached.wifiBars.length; i++) {
+          const bar = cached.wifiBars[i];
+          if (bar.u < note.slide_cleared_u) continue;
+          const img = this.skin.getWifi(variant, bar.index);
+          const bx = cx + bar.x * R;
+          const by = cy + bar.y * R;
+          const dw = bar.dwNorm * R;
+          const dh = bar.dhNorm * R;
           ctx.save();
-          ctx.globalAlpha = Math.min(1, baseAlpha + 0.15);
-          ctx.translate(sx, sy);
-          ctx.rotate(note.star_angle);
-          if (starImg) {
-            ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
+          ctx.translate(bx, by);
+          ctx.rotate(bar.rad);
+          if (img) {
+            ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
           } else {
-            this.drawFallbackStar(ctx, starSize * 0.5, fallbackColor);
+            ctx.strokeStyle = fallbackColor;
+            ctx.lineWidth = Math.max(3, R * 0.025);
+            ctx.beginPath();
+            ctx.moveTo(-dw * 0.45, dh * 0.3);
+            ctx.lineTo(0, dh * 0.3);
+            ctx.lineTo(dw * 0.45, -dh * 0.35);
+            ctx.stroke();
           }
           ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      // Official 3 synchronized sweeping WiFi stars (grow 0.5 -> 1.38 during wait, oriented along each lane)!
+      if (note.slide_star_u >= 0) {
+        const u = Math.max(0, Math.min(1, note.slide_star_u));
+        const grow = u > 0 ? 1 : Math.max(0, Math.min(1, note.hold_ratio));
+        const starAlpha = u > 0 ? 1 : grow;
+        if (starAlpha > 0.01) {
+          const starScale = u > 0 ? 1.32 : 0.5 + grow * 0.82;
+          const starSize = R * 0.23 * noteScale * starScale;
+          const starKey: SkinKey = note.is_break
+            ? 'star_break'
+            : note.is_each
+            ? 'star_each'
+            : 'star';
+          const starImg = this.skin.get(starKey);
+          const targets: ReadonlyArray<[number, number]> = [
+            [cached.wifiLeftEndX, cached.wifiLeftEndY],
+            [cached.wifiCenterEndX, cached.wifiCenterEndY],
+            [cached.wifiRightEndX, cached.wifiRightEndY],
+          ];
+          for (let k = 0; k < 3; k++) {
+            const [ex, ey] = targets[k];
+            const dx = ex - cached.wifiStartX;
+            const dy = ey - cached.wifiStartY;
+            const sx = cx + (cached.wifiStartX + dx * u) * R;
+            const sy = cy + (cached.wifiStartY + dy * u) * R;
+            const laneAngle = Math.atan2(dy, dx) + Math.PI / 2;
+            ctx.save();
+            ctx.globalAlpha = starAlpha;
+            ctx.translate(sx, sy);
+            ctx.rotate(laneAngle);
+            if (starImg) {
+              ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
+            } else {
+              this.drawFallbackStar(ctx, starSize * 0.5, fallbackColor);
+            }
+            ctx.restore();
+          }
         }
       }
       return;
@@ -1340,45 +1357,55 @@ export class MaiRenderer {
     const chevH = R * 0.195 * noteScale;
     const chevW = chevH * (70 / 94);
 
-    this.drawChevronList(
-      ctx,
-      cx,
-      cy,
-      R,
-      cached.main,
-      note.slide_cleared_u,
-      chevImg,
-      chevW,
-      chevH,
-      baseAlpha,
-      note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
-    );
+    if (baseAlpha > 0.005) {
+      this.drawChevronList(
+        ctx,
+        cx,
+        cy,
+        R,
+        cached.main,
+        note.slide_cleared_u,
+        chevImg,
+        chevW,
+        chevH,
+        baseAlpha,
+        note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
+      );
+    }
 
+    // Official `SlideRoot` guide star: fades & scales 0.5 -> 1.42 during `[note.time, slide_start]`,
+    // then glides at full `1.42x` size aligned along the slide track tangent (`note.star_angle`).
     if (note.slide_star_u >= 0) {
-      const sx = cx + note.x * R;
-      const sy = cy + note.y * R;
-      const starSize = R * 0.285 * noteScale * (note.slide_star_u > 0 ? 1.05 : 0.92);
-      const starKey: SkinKey = note.is_break
-        ? 'star_break'
-        : note.is_each
-        ? 'star_each'
-        : 'star';
-      const starImg = this.skin.get(starKey);
+      const moving = note.slide_star_u > 0;
+      const grow = moving ? 1 : Math.max(0, Math.min(1, note.hold_ratio));
+      const starAlpha = moving ? 1 : grow;
+      if (starAlpha > 0.01) {
+        const sx = cx + note.x * R;
+        const sy = cy + note.y * R;
+        const starScale = moving ? 1.42 : 0.5 + grow * 0.92;
+        const starSize = R * 0.2625 * noteScale * starScale;
+        const starKey: SkinKey = note.is_break
+          ? 'star_break'
+          : note.is_each
+          ? 'star_each'
+          : 'star';
+        const starImg = this.skin.get(starKey);
 
-      ctx.save();
-      ctx.globalAlpha = Math.min(1, baseAlpha + 0.15);
-      ctx.translate(sx, sy);
-      ctx.rotate(note.star_angle);
-      if (starImg) {
-        ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
-      } else {
-        this.drawFallbackStar(
-          ctx,
-          starSize * 0.5,
-          note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
-        );
+        ctx.save();
+        ctx.globalAlpha = starAlpha;
+        ctx.translate(sx, sy);
+        ctx.rotate(note.star_angle);
+        if (starImg) {
+          ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
+        } else {
+          this.drawFallbackStar(
+            ctx,
+            starSize * 0.5,
+            note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
+          );
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
   }
 
@@ -1431,37 +1458,98 @@ export class MaiRenderer {
   ): void {
     const px = cx + note.x * R;
     const py = cy + note.y * R;
-    const p = Math.max(0, Math.min(1, note.progress));
+    const rawP = Math.max(0, note.progress);
+    const p = Math.min(1, rawP);
     const isHold = note.kind === 'TouchHold';
     const isDropped = isHold && note.hold_ratio > 0.015 && !note.is_holding;
+    const arrived = rawP >= 0.985 || (isHold && note.hold_ratio > 0);
 
-    const borderSize = R * 0.40 * noteScale;
-    const petalW = R * 0.175 * noteScale;
-    const petalH = petalW * (82 / 112);
-    // Official SDGB_160 TouchDispParam = 0.25: 25% fade-in at outer spread, 75% petal closing
-    // down to exact closed offsets (34/480 = 0.0708 R for Touch, 30/480 = 0.0625 R for TouchHold)
-    const closeP = Math.max(0, Math.min(1, (p - 0.25) / 0.75));
-    const closedOffset = (isHold ? 0.0625 : 0.0708) * R * noteScale + petalH * 0.36;
-    const spread = (1.0 - closeP) * R * 0.165 * noteScale + closedOffset;
+    // Exact official SDGB_160 sprite proportions (`R = 480 px`):
+    // - `touch.png` / `touchhold_0..3.png`: 112x82 -> 0.2333 R x 0.1708 R
+    // - `touch_border.png` (`UI_NOTES_Touch_Just`): 228x228 -> 0.4750 R
+    // - `touchhold_border.png`: 211x210 -> 0.4396 R
+    // - `touch_point.png`: 32x32 -> 0.0667 R
+    const borderSize = R * (isHold ? 0.4396 : 0.475) * noteScale;
+    const petalW = R * 0.2333 * noteScale;
+    const petalH = R * 0.1708 * noteScale;
+
+    // Official SDGB_160 / MajdataPlay closing curve:
+    // - First 20% (`p ∈ [0, 0.20]`): petals fade in at outer spread (`alpha: 0 -> 1`).
+    // - Remaining 80% (`p ∈ [0.20, 1.0]`): exponential snap-close onto exact prefab center offsets
+    //   (`34/480 = 0.0708 R` for TouchNote_B, `hypot(30,30)/480 = 0.0884 R` for TouchHold_C)
+    //   with ZERO artificial center gap!
+    const petalAlpha = isDropped ? 0.48 : p < 0.2 ? Math.max(0, p / 0.2) : 1;
+    const closedOffset = (isHold ? 0.0884 : 0.0708) * R * noteScale;
+    const maxExtraSpread = 0.145 * R * noteScale;
+    let extraSpread = maxExtraSpread;
+    if (p >= 1) {
+      extraSpread = 0;
+    } else if (p > 0.2) {
+      const moveFrac = (p - 0.2) / 0.8; // 0..1
+      const expDist = Math.max(
+        0,
+        Math.min(0.4, -Math.exp(8 * ((moveFrac - 1) * 0.43) - 0.85) + 0.42)
+      );
+      extraSpread = (expDist / 0.4) * maxExtraSpread;
+    }
+    const spread = closedOffset + extraSpread;
 
     ctx.save();
     ctx.translate(px, py);
 
-    const borderImg = isHold
-      ? this.skin.get(isDropped ? 'touchhold_off' : 'touchhold_border')
-      : this.skin.get(note.is_each ? 'touch_border_each' : 'touch_border');
-    if (borderImg) {
-      ctx.globalAlpha = isDropped ? 0.55 : 0.42 + p * 0.55;
-      ctx.drawImage(
-        borderImg,
-        -borderSize * 0.5,
-        -borderSize * 0.5,
-        borderSize,
-        borderSize
-      );
+    // 1. Official `Just` / `TouchHold` border: ONLY illuminates on arrival (`arrived == true`)!
+    if (arrived) {
+      if (isHold) {
+        const borderImg = this.skin.get(isDropped ? 'touchhold_off' : 'touchhold_border');
+        const remainFrac = Math.max(0, Math.min(1, 1 - note.hold_ratio));
+        if (borderImg) {
+          // Dim full track underlay
+          ctx.globalAlpha = isDropped ? 0.25 : 0.22;
+          ctx.drawImage(
+            borderImg,
+            -borderSize * 0.5,
+            -borderSize * 0.5,
+            borderSize,
+            borderSize
+          );
+          // Official clockwise radial progress mask (mirrors TouchHoldC `_Amount`)
+          if (remainFrac > 0.005) {
+            ctx.save();
+            ctx.globalAlpha = isDropped ? 0.55 : 0.96;
+            const startA = -Math.PI / 2 + Math.PI * 2 * (1 - remainFrac);
+            const endA = -Math.PI / 2 + Math.PI * 2;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, borderSize * 0.75, startA, endA);
+            ctx.closePath();
+            ctx.clip();
+            ctx.drawImage(
+              borderImg,
+              -borderSize * 0.5,
+              -borderSize * 0.5,
+              borderSize,
+              borderSize
+            );
+            ctx.restore();
+          }
+        }
+      } else {
+        const justImg = this.skin.get(note.is_each ? 'touch_border_each' : 'touch_border');
+        if (justImg) {
+          ctx.globalAlpha = 0.95;
+          ctx.drawImage(
+            justImg,
+            -borderSize * 0.5,
+            -borderSize * 0.5,
+            borderSize,
+            borderSize
+          );
+        }
+      }
     }
 
-    ctx.globalAlpha = isDropped ? 0.45 : Math.min(1, p * 2.4);
+    // 2. Four converging petals (`TouchNote_B`: Up/Right/Down/Left; `TouchHold_C`: 45° R/Y/G/B)
+    ctx.globalAlpha = petalAlpha;
     const singlePetalImg = isHold
       ? null
       : this.skin.get(note.is_each ? 'touch_each' : 'touch');
@@ -1486,9 +1574,10 @@ export class MaiRenderer {
       ctx.restore();
     }
 
-    ctx.globalAlpha = 1;
+    // 3. Center target point (`UI_NOTES_Touch_Point`)
+    ctx.globalAlpha = Math.min(1, petalAlpha + 0.15);
     const ptImg = this.skin.get(note.is_each ? 'touch_point_each' : 'touch_point');
-    const ptSize = R * 0.068 * noteScale;
+    const ptSize = R * 0.0667 * noteScale;
     if (ptImg) {
       ctx.drawImage(ptImg, -ptSize * 0.5, -ptSize * 0.5, ptSize, ptSize);
     } else {
@@ -1498,23 +1587,10 @@ export class MaiRenderer {
       ctx.fill();
     }
 
-    if (isHold && (note.hold_ratio > 0 || note.is_holding)) {
-      ctx.beginPath();
-      ctx.arc(
-        0,
-        0,
-        borderSize * 0.54,
-        -Math.PI / 2,
-        -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, note.hold_ratio)
-      );
-      ctx.strokeStyle = note.is_holding ? '#4ade80' : '#f97316';
-      ctx.lineWidth = Math.max(4, R * 0.028);
-      ctx.stroke();
-    }
-
     if (note.has_fireworks) {
+      ctx.globalAlpha = Math.min(0.85, petalAlpha);
       ctx.beginPath();
-      ctx.arc(0, 0, borderSize * 0.58, 0, Math.PI * 2);
+      ctx.arc(0, 0, borderSize * 0.52, 0, Math.PI * 2);
       ctx.setLineDash([5, 5]);
       ctx.strokeStyle = '#f472b6';
       ctx.lineWidth = 2.2;

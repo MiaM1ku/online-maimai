@@ -913,18 +913,20 @@ fn circle_hit_masks(start_btn: u8, end_btn: u8, ccw: bool) -> Vec<(u64, bool)> {
 fn build_wifi_hit_lanes(seg: SlideSegment) -> [Vec<SlideHitArea>; 3] {
     let s = seg.start_btn % 8;
     let e = seg.end_btn % 8;
+    let left_end = (e + 1) % 8;
+    let right_end = (e + 7) % 8;
     let lane_left_masks = [
         bit_a(s),
-        bit_b((s + 7) % 8),
-        bit_b((s + 6) % 8),
-        bit_a((e + 1) % 8),
+        bit_b((s + 7) % 8) | bit_b(s),
+        bit_b((s + 6) % 8) | bit_b(left_end),
+        bit_a(left_end) | bit_b(left_end),
     ];
     let lane_center_masks = [bit_a(s), bit_b(s), bit_c(), bit_b(e) | bit_a(e)];
     let lane_right_masks = [
         bit_a(s),
-        bit_b((s + 1) % 8),
-        bit_b((s + 2) % 8),
-        bit_a((e + 7) % 8),
+        bit_b((s + 1) % 8) | bit_b(s),
+        bit_b((s + 2) % 8) | bit_b(right_end),
+        bit_a(right_end) | bit_b(right_end),
     ];
 
     let make_lane = |masks: [u64; 4]| -> Vec<SlideHitArea> {

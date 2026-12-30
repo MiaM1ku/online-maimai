@@ -682,20 +682,6 @@ fn parse_slide_item(
     let is_instant = head_mods.contains('!');
     let no_head = head_mods.contains('?') || is_instant;
 
-    // Emit the Star Tap head unless `?` or `!` suppresses it
-    if !no_head {
-        out.push(make_tap(
-            *next_id,
-            time,
-            start_btn,
-            head_break,
-            head_ex,
-            true,
-            bpm,
-        ));
-        *next_id += 1;
-    }
-
     // Multiple slides from the same head are separated by `*`
     let tracks = split_top_level(body_all, '*');
     let mut parsed_tracks = Vec::new();
@@ -706,6 +692,26 @@ fn parse_slide_item(
         if let Some(parsed) = parse_slide_track(start_btn, &track, bpm) {
             parsed_tracks.push(parsed);
         }
+    }
+
+    // Emit the Star Tap head unless `?` or `!` suppresses it.
+    // Attach the first slide's duration so the approaching Star Tap rotates proportionally
+    // to slide speed (official maimai DX sight-reading cue!).
+    if !no_head {
+        let mut head = make_tap(
+            *next_id,
+            time,
+            start_btn,
+            head_break,
+            head_ex,
+            true,
+            bpm,
+        );
+        if let Some((_, _, first_dur, _, _, _)) = parsed_tracks.first() {
+            head.slide_duration = (*first_dur).max(0.05);
+        }
+        out.push(head);
+        *next_id += 1;
     }
 
     // Official SDGB_160 rule: multiple `*` slide branches sharing one head are EACH (yellow)!
@@ -727,7 +733,7 @@ fn parse_slide_item(
             is_ex: slide_ex,
             is_each: multi_branch_each,
             is_star: true,
-            is_slide_no_head: true, // head was already emitted as its own Star Tap note!
+            is_slide_no_head: no_head,
             is_slide_instant: is_instant,
             slide_seg_durations: seg_durations,
             has_fireworks: false,

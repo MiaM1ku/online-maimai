@@ -8,6 +8,7 @@ use crate::scoring::{
 };
 use crate::simai::{parse_maidata, parse_simai_chart, ChartNote, NoteKind, ParsedChart, SimaiSong};
 use serde::{Deserialize, Serialize};
+use std::f32::consts::FRAC_PI_2;
 use std::f64::consts::TAU as TAU_F64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,14 +89,14 @@ impl EngineSettings {
         }
     }
 
-    /// Official SDGB_160 approach duration in seconds for Touch / TouchHold notes
-    /// (same 25% fade-in / 75% petal-closing curve).
+    /// Official SDGB_160 / MajdataPlay approach duration in seconds for Touch / TouchHold notes:
+    /// `3.209385682 * speed^(-0.9549621752)` (~500ms at speed 7.0, 20% fade-in + 80% exponential close).
     pub fn touch_approach_sec(&self) -> f64 {
         let s = self.touch_speed.clamp(1.0, 15.0);
         if s >= 14.5 {
             0.12
         } else {
-            (4.8 / s).clamp(0.12, 4.8)
+            (3.209_385_682 * s.powf(-0.954_962_175_2)).clamp(0.12, 3.6)
         }
     }
 }
@@ -542,8 +543,8 @@ impl GameEngine {
         } else {
             1.08
         };
-        let touch_finger_r = 0.045f32;
-        let slide_finger_r = 0.045f32 * self.settings.slide_hit_scale.clamp(0.8, 1.6);
+        let touch_finger_r = 0.068f32;
+        let slide_finger_r = 0.052f32 * self.settings.slide_hit_scale.clamp(0.8, 1.6);
 
         let mut max_substeps: usize = 1;
 
@@ -872,8 +873,10 @@ impl GameEngine {
         }
 
         // 2. Handle Touch & TouchHold triggers (official asymmetric no-Fast window [-150ms, +300ms]):
-        //    Rising edge on the sensor anywhere in [-150ms, +300ms] triggers immediately;
-        //    already-held finger triggers right at `delta >= 0`.
+        //    Requires a fresh sensor rising edge (`rising_mask`), consuming at most ONE pending
+        //    Touch/TouchHold note per sensor per frame (earliest in time first) so jacks are never
+        //    double-eaten and resting fingers never accidentally auto-trigger subsequent Touch notes!
+        let mut consumed_touch_sensors: u64 = 0;
         for i in 0..self.chart.notes.len() {
             if !matches!(self.states[i], NoteRuntime::Pending) {
                 continue;
@@ -891,11 +894,11 @@ impl GameEngine {
                 continue;
             }
             let sensor_bit = 1u64 << zone.sensor;
-            let triggered = (rising_mask & sensor_bit) != 0
-                || (delta >= 0.0 && (curr_mask & sensor_bit) != 0);
+            let triggered = (rising_mask & !consumed_touch_sensors & sensor_bit) != 0;
             if triggered {
                 let note_cloned = note.clone();
                 if let Some((j, fl)) = judge_touch(delta) {
+                    consumed_touch_sensors |= sensor_bit;
                     if note_cloned.kind == NoteKind::TouchHold && note_cloned.hold_duration > 0.05 {
                         emit_hit_sound(&note_cloned, j, sounds);
                         self.states[i] = NoteRuntime::ActiveHold {
@@ -913,13 +916,14 @@ impl GameEngine {
             }
         }
 
-        // 3. Activate armed Slides immediately so sensors on the arming frame are never dropped,
+        // 3. Activate armed Slides (official -50ms arming window prevents adjacent notes
+        //    from prematurely eating slide zones before the star head arrives!),
         //    then advance active Holds/Slides and expire missed notes.
         let len = self.chart.notes.len();
         for i in 0..len {
             if self.chart.notes[i].kind == NoteKind::Slide
                 && matches!(self.states[i], NoteRuntime::Pending)
-                && now >= self.chart.notes[i].time - TAP_GOOD_WINDOW
+                && now >= self.chart.notes[i].time - 0.05
             {
                 let is_wifi = self.chart.notes[i]
                     .slide_path
@@ -1299,11 +1303,24 @@ impl GameEngine {
                     }
                     let bp = button_pos(note.button);
                     // Official maimai DX spawn-then-fly: hold at r=0.25 (`120/480`) while p <= 0.25,
-                    // then move linearly to r=1.0.
-                    let move_p = ((progress - 0.25) / 0.75).max(0.0);
+                    // then move linearly to r=1.0. Clamp Star Taps at r=1.0 so late stars never
+                    // fly off into the outer bezel over the growing slide guide star.
+                    let raw_move = ((progress - 0.25) / 0.75).max(0.0);
+                    let move_p = if note.is_star {
+                        raw_move.min(1.0)
+                    } else {
+                        raw_move
+                    };
                     let r = (0.25 + move_p * 0.75) as f32;
+                    // Official maimai DX star rotation: spin speed indicates following slide speed
+                    // (inversely proportional to `slide_duration` — fast slide = fast spin!).
                     let star_angle = if note.is_star {
-                        ((now - note.time) * (note.bpm / 60.0) * TAU_F64) as f32
+                        let spin_rps = if note.slide_duration > 0.05 {
+                            (1.0 / note.slide_duration).clamp(0.45, 3.5)
+                        } else {
+                            (note.bpm / 120.0).clamp(0.5, 2.5)
+                        };
+                        -((now - note.time) * spin_rps * TAU_F64) as f32
                     } else {
                         0.0
                     };
@@ -1442,25 +1459,38 @@ impl GameEngine {
                         ((now - appear_time) / fade_dur).clamp(0.0, 1.0) as f32
                     };
 
-                    // Guide star motion is ALWAYS locked to `now` (never shifted by `slide_offset_ms`!)
-                    let slide_star_u = if now < note.time {
-                        -1.0f32 // star tap hasn't arrived yet
+                    // Guide star motion is ALWAYS locked to `now` (never shifted by `slide_offset_ms`!).
+                    // Official `SlideRoot` / `SlideDrop`:
+                    // - Before `note.time`: guide star hidden (`-1.0`).
+                    // - During `[note.time, slide_start]`: hidden for `?`/`!` no-head slides;
+                    //   otherwise fades & grows smoothly from `0.5 -> 1.5` (`star_grow` in `hold_ratio`).
+                    // - From `slide_start` onward: glides along track at constant arc-length velocity,
+                    //   oriented strictly along track tangent (`tangent + PI/2`).
+                    let (slide_star_u, star_grow) = if now < note.time {
+                        (-1.0f32, 0.0f32)
                     } else if now < slide_start {
-                        0.0f32 // resting at start position waiting for 1-beat delay
+                        if note.is_slide_no_head {
+                            (-1.0f32, 0.0f32)
+                        } else {
+                            let grow = ((now - note.time) / note.slide_delay.max(0.01))
+                                .clamp(0.0, 1.0) as f32;
+                            (0.0f32, grow)
+                        }
                     } else {
-                        compute_slide_progress(note, now)
+                        (compute_slide_progress(note, now), 1.0f32)
                     };
 
                     let mut star_x = 0.0f32;
                     let mut star_y = 0.0f32;
                     let mut cleared_u = 0.0f32;
-                    let star_angle =
-                        ((now - note.time) * (note.bpm / 60.0) * TAU_F64) as f32;
+                    let mut star_angle = 0.0f32;
 
                     if let Some(path) = &note.slide_path {
-                        let (sp, _) = path.sample_at(slide_star_u.max(0.0));
+                        let (sp, tangent) = path.sample_at(slide_star_u.max(0.0));
                         star_x = sp.x;
                         star_y = sp.y;
+                        // `star.png` top tip points UP (-PI/2); adding +PI/2 points tip along track tangent!
+                        star_angle = tangent + FRAC_PI_2;
 
                         if let NoteRuntime::ActiveSlide {
                             lane, wifi_lanes, ..
@@ -1479,7 +1509,7 @@ impl GameEngine {
                         y: star_y,
                         progress: slide_star_u,
                         tail_progress: 0.0,
-                        hold_ratio: 0.0,
+                        hold_ratio: star_grow,
                         is_holding: false,
                         is_break: note.is_break,
                         is_ex: note.is_ex,
