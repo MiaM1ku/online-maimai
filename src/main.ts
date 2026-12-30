@@ -959,7 +959,10 @@ class MaiTouchApp {
         v_mirror: this.settings.v_mirror,
       })
     );
-    this.renderer.setShowOuterButtons(this.settings.show_outer_buttons);
+    this.renderer.setOuterDisplay(
+      this.settings.show_outer_frame,
+      this.settings.show_outer_buttons
+    );
     this.syncSlidePathsToRenderer();
     this.audio.updateVolumes(this.settings);
     this.audio.setPlaybackRate(this.settings.playback_speed);
@@ -983,8 +986,13 @@ class MaiTouchApp {
     byId<HTMLInputElement>('setPlaybackSpeed').value = String(s.playback_speed);
     byId('valPlaybackSpeed').textContent = `${s.playback_speed.toFixed(2)}x`;
 
+    const formatSlideOffset = (ms: number): string => {
+      const steps = ms / 600;
+      if (Math.abs(steps) < 0.01) return '0.0';
+      return `${steps > 0 ? '+' : ''}${steps.toFixed(1)}`;
+    };
     byId<HTMLInputElement>('setSlideOffset').value = String(s.slide_offset_ms);
-    byId('valSlideOffset').textContent = `${s.slide_offset_ms >= 0 ? '+' : ''}${(s.slide_offset_ms / 300).toFixed(1)}`;
+    byId('valSlideOffset').textContent = formatSlideOffset(s.slide_offset_ms);
 
     byId<HTMLInputElement>('setSlideHitScale').value = String(s.slide_hit_scale);
     byId('valSlideHitScale').textContent = `${s.slide_hit_scale.toFixed(2)}x`;
@@ -1010,6 +1018,7 @@ class MaiTouchApp {
     byId<HTMLInputElement>('setAutoPlay').checked = s.auto_play;
     byId<HTMLInputElement>('setHMirror').checked = s.h_mirror;
     byId<HTMLInputElement>('setVMirror').checked = s.v_mirror;
+    byId<HTMLInputElement>('setShowOuterFrame').checked = s.show_outer_frame;
     byId<HTMLInputElement>('setShowOuterButtons').checked = s.show_outer_buttons;
     byId<HTMLInputElement>('setShowSensors').checked = s.show_sensors;
     byId<HTMLInputElement>('setShowFastLate').checked = s.show_fast_late;
@@ -1301,7 +1310,11 @@ class MaiTouchApp {
     bindRange(
       'setSlideOffset',
       'valSlideOffset',
-      (v) => `${v >= 0 ? '+' : ''}${(v / 300).toFixed(1)}`,
+      (v) => {
+        const steps = v / 600;
+        if (Math.abs(steps) < 0.01) return '0.0';
+        return `${steps > 0 ? '+' : ''}${steps.toFixed(1)}`;
+      },
       (v) => (this.settings.slide_offset_ms = v)
     );
     bindRange(
@@ -1381,6 +1394,7 @@ class MaiTouchApp {
     bindCheck('setAutoPlay', (c) => (this.settings.auto_play = c));
     bindCheck('setHMirror', (c) => (this.settings.h_mirror = c));
     bindCheck('setVMirror', (c) => (this.settings.v_mirror = c));
+    bindCheck('setShowOuterFrame', (c) => (this.settings.show_outer_frame = c));
     bindCheck('setShowOuterButtons', (c) => (this.settings.show_outer_buttons = c));
     bindCheck('setShowSensors', (c) => (this.settings.show_sensors = c));
     bindCheck('setShowFastLate', (c) => (this.settings.show_fast_late = c));

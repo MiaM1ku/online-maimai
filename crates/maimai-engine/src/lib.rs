@@ -604,9 +604,9 @@ E
         e1.settings.slide_offset_ms = 250.0;
         e1.load_maidata(md, 5).unwrap();
 
-        // At t = 1.45 (during fade-in before star arrives): alpha differs, star_u both -1
-        let snap0_pre = e0.step_rich(1.45, 1.0 / 60.0, &[], 0);
-        let snap1_pre = e1.step_rich(1.45, 1.0 / 60.0, &[], 0);
+        // At t = 0.92 (during fade-in before star arrives): alpha differs, star_u both -1
+        let snap0_pre = e0.step_rich(0.92, 1.0 / 60.0, &[], 0);
+        let snap1_pre = e1.step_rich(0.92, 1.0 / 60.0, &[], 0);
         let a0 = snap0_pre
             .notes
             .iter()

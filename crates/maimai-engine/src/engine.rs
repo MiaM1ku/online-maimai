@@ -1413,11 +1413,15 @@ impl GameEngine {
                     });
                 }
                 NoteKind::Slide => {
-                    // Official SDGB_160 `OptionSlidespeedID` (`slide_offset_ms`):
-                    // Shifts ONLY track visual `appear_time` (negative = earlier, positive = later);
+                    // Official SDGB_160 `OptionSlidespeedID` (`slide_offset_ms`, -600..+600ms => -1.0..+1.0):
+                    // Default (0.0) appears ~1 full beat ahead of ring approach with a snappy fade-in so
+                    // slide tracks are immediately readable before the star head arrives.
+                    // Negative `slide_offset_ms` = earlier (早), positive = later (晚);
                     // NEVER shifts `slide_star_u` or judgment!
+                    let one_beat = 60.0 / note.bpm.max(40.0);
+                    let base_lead = (ring_app + one_beat.clamp(0.30, 0.65)).max(ring_app * 1.65);
                     let appear_time =
-                        note.time - ring_app * 1.15 + self.settings.slide_offset_ms * 0.001;
+                        note.time - base_lead + self.settings.slide_offset_ms * 0.001;
                     let slide_start = note.time + note.slide_delay;
                     let slide_end = slide_start + note.slide_duration;
                     if now < appear_time && now < note.time {
@@ -1427,6 +1431,7 @@ impl GameEngine {
                         continue;
                     }
 
+                    let fade_dur = (ring_app * 0.32).clamp(0.12, 0.24);
                     let slide_alpha = if note.is_slide_instant {
                         if now >= appear_time {
                             1.0
@@ -1434,7 +1439,7 @@ impl GameEngine {
                             0.0
                         }
                     } else {
-                        ((now - appear_time) / (ring_app * 0.55)).clamp(0.0, 1.0) as f32
+                        ((now - appear_time) / fade_dur).clamp(0.0, 1.0) as f32
                     };
 
                     // Guide star motion is ALWAYS locked to `now` (never shifted by `slide_offset_ms`!)

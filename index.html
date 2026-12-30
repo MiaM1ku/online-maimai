@@ -392,8 +392,8 @@
             <span id="valPlaybackSpeed" class="setting-val">1.00x</span>
           </div>
           <div class="setting-row">
-            <label>星星显示延迟 (Slide Timing)</label>
-            <input id="setSlideOffset" type="range" min="-300" max="300" step="30" />
+            <label>星星显示延迟 (早 -1.0 ~ 晚 +1.0)</label>
+            <input id="setSlideOffset" type="range" min="-600" max="600" step="60" />
             <span id="valSlideOffset" class="setting-val">0.0</span>
           </div>
           <div class="setting-row">
@@ -445,6 +445,7 @@
             <label class="toggle-item"><input id="setAutoPlay" type="checkbox" /> AutoPlay 看谱</label>
             <label class="toggle-item"><input id="setHMirror" type="checkbox" /> 水平镜像 (H-Mirror)</label>
             <label class="toggle-item"><input id="setVMirror" type="checkbox" /> 垂直镜像 (V-Mirror)</label>
+            <label class="toggle-item"><input id="setShowOuterFrame" type="checkbox" /> 显示机台外框</label>
             <label class="toggle-item"><input id="setShowOuterButtons" type="checkbox" /> 显示实体外键 (关闭为纯内屏)</label>
             <label class="toggle-item"><input id="setShowSensors" type="checkbox" /> 显示 34 触控分区</label>
             <label class="toggle-item"><input id="setShowFastLate" type="checkbox" /> 显示 FAST / LATE</label>

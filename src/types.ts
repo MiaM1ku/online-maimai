@@ -162,6 +162,7 @@ export interface PlayerSettings {
   offset_b_ms: number;
   slide_offset_ms: number;
   slide_hit_scale: number;
+  show_outer_frame: boolean;
   show_outer_buttons: boolean;
   playback_speed: number;
   auto_play: boolean;
@@ -200,6 +201,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   offset_b_ms: 0,
   slide_offset_ms: 0,
   slide_hit_scale: 1.3,
+  show_outer_frame: true,
   show_outer_buttons: true,
   playback_speed: 1.0,
   auto_play: false,

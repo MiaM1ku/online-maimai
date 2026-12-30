@@ -327,6 +327,7 @@ export class MaiRenderer {
   private staticCtx: CanvasRenderingContext2D;
   private staticDirty = true;
   private lastKeyHints = false;
+  private showOuterFrame = true;
   private showOuterButtons = true;
 
   // Offscreen cached Center HUD (rebuilt ONLY when text/mode/size changes -> zero per-frame fillText!)
@@ -423,9 +424,10 @@ export class MaiRenderer {
     }
   }
 
-  public setShowOuterButtons(show: boolean): void {
-    if (this.showOuterButtons === show) return;
-    this.showOuterButtons = show;
+  public setOuterDisplay(showFrame: boolean, showButtons: boolean): void {
+    if (this.showOuterFrame === showFrame && this.showOuterButtons === showButtons) return;
+    this.showOuterFrame = showFrame;
+    this.showOuterButtons = showButtons;
     this.resize();
   }
 
@@ -451,8 +453,14 @@ export class MaiRenderer {
 
     this.centerX = w / 2;
     this.centerY = h / 2;
-    // When outer physical buttons are hidden (pure inner-screen AstroDX mode), expand the playfield +20%!
-    const outerExtent = this.showOuterButtons ? BEZEL_HOUSING_OUTER : SCREEN_OUTER_R + 0.035;
+    // Expand circular playfield when outer buttons/frame are hidden!
+    const outerExtent = this.showOuterButtons
+      ? this.showOuterFrame
+        ? BEZEL_HOUSING_OUTER
+        : BTN_OUTER_R + 0.02
+      : this.showOuterFrame
+      ? SCREEN_OUTER_R + 0.045
+      : SCREEN_OUTER_R + 0.012;
     this.ringRadius = Math.min(w, h) / (outerExtent * 2.02);
 
     // Rebuild 33-zone ITO capacitive sensor polygons at current pixel layout
@@ -528,33 +536,35 @@ export class MaiRenderer {
     ctx.fillStyle = aura2;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Authentic maimai DX White Cabinet Outer Housing Ring (baked ONCE with soft drop shadow!)
-    const housingR = this.showOuterButtons ? R * BEZEL_HOUSING_OUTER : screenR + R * 0.025;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, housingR, 0, Math.PI * 2);
-    const housingGrad = ctx.createLinearGradient(
-      cx - housingR,
-      cy - housingR,
-      cx + housingR,
-      cy + housingR
-    );
-    housingGrad.addColorStop(0, '#eef2fa');
-    housingGrad.addColorStop(0.5, '#dbe3f1');
-    housingGrad.addColorStop(1, '#c5d0e4');
-    ctx.shadowColor = 'rgba(22, 32, 60, 0.20)';
-    ctx.shadowBlur = 20;
-    ctx.shadowOffsetY = 5;
-    ctx.fillStyle = housingGrad;
-    ctx.fill();
-    ctx.restore();
-
-    if (this.showOuterButtons) {
-      // Recessed dark bezel trench where the 8 physical buttons sit
+    // 2. Authentic maimai DX White Cabinet Outer Housing Frame (controlled by `show_outer_frame`)
+    if (this.showOuterFrame) {
+      const housingR = this.showOuterButtons ? R * BEZEL_HOUSING_OUTER : screenR + R * 0.035;
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, R * (BTN_OUTER_R + 0.015), 0, Math.PI * 2);
-      ctx.fillStyle = '#334155';
+      ctx.arc(cx, cy, housingR, 0, Math.PI * 2);
+      const housingGrad = ctx.createLinearGradient(
+        cx - housingR,
+        cy - housingR,
+        cx + housingR,
+        cy + housingR
+      );
+      housingGrad.addColorStop(0, '#eef2fa');
+      housingGrad.addColorStop(0.5, '#dbe3f1');
+      housingGrad.addColorStop(1, '#c5d0e4');
+      ctx.shadowColor = 'rgba(22, 32, 60, 0.20)';
+      ctx.shadowBlur = 20;
+      ctx.shadowOffsetY = 5;
+      ctx.fillStyle = housingGrad;
       ctx.fill();
+      ctx.restore();
+
+      if (this.showOuterButtons) {
+        // Recessed dark bezel trench where the 8 physical buttons sit
+        ctx.beginPath();
+        ctx.arc(cx, cy, R * (BTN_OUTER_R + 0.015), 0, Math.PI * 2);
+        ctx.fillStyle = '#334155';
+        ctx.fill();
+      }
     }
 
     // Punch a razor-clean transparent circular window for the hardware-decoded DOM BGA layer!
@@ -565,11 +575,11 @@ export class MaiRenderer {
     ctx.fill();
     ctx.restore();
 
-    // Subtle inner bezel glass rim around the circular cutout
+    // Crisp rim around circular screen (subtle hairline when outer frame is hidden)
     ctx.beginPath();
     ctx.arc(cx, cy, screenR, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.lineWidth = this.showOuterFrame ? 2.5 : 1.5;
+    ctx.strokeStyle = this.showOuterFrame ? 'rgba(15, 23, 42, 0.72)' : 'rgba(148, 163, 184, 0.35)';
     ctx.stroke();
 
     // Subtle concentric & radial playfield guide lines baked once inside the transparent screen!
@@ -656,8 +666,11 @@ export class MaiRenderer {
     }
     this.lastFpsStamp = nowMs;
 
-    if (this.showOuterButtons !== settings.show_outer_buttons) {
-      this.setShowOuterButtons(settings.show_outer_buttons);
+    if (
+      this.showOuterFrame !== settings.show_outer_frame ||
+      this.showOuterButtons !== settings.show_outer_buttons
+    ) {
+      this.setOuterDisplay(settings.show_outer_frame, settings.show_outer_buttons);
     }
 
     if (this.staticDirty || this.lastKeyHints !== showKeyHints) {
