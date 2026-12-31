@@ -1,4 +1,4 @@
-const CACHE_NAME = 'maitouch-dx-v23';
+const CACHE_NAME = 'maitouch-dx-v24';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

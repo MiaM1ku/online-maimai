@@ -8,6 +8,7 @@ import type {
   RenderNote,
   SensorMeta,
   SlidePathExport,
+  TouchReserveHint,
 } from './types';
 
 export interface TouchVisualPoint {
@@ -112,6 +113,41 @@ const BUTTON_ANGLES = Array.from(
 );
 
 const BUTTON_KEYS = ['E', 'D', 'C', 'X', 'Z', 'A', 'Q', 'W'];
+
+// Exact official MajdataPlay ring approach & animation constants (synced 1:1 with crates/maimai-engine)
+const R_INNER = 1.225 / 4.8; // 0.2552083333
+const RING_SCALE_FRAC = 0.51351178; // 3.7735849 / 7.3485849
+const RING_MOVE_FRAC = 1 - RING_SCALE_FRAC; // 0.48648822
+const RING_LINE_MIN_PROGRESS = RING_SCALE_FRAC * 0.3; // 0.1540535 (destScale > 0.3)
+const BREAK_SHIMMER_PERIOD = 0.533333; // 32 frames @ 60fps (BreakShine.anim)
+const TOUCHHOLD_CORNER_COLORS: ReadonlyArray<string> = [
+  '#fb7185',
+  '#facc15',
+  '#4ade80',
+  '#38bdf8',
+];
+
+function ringProgressToScale(progress: number): number {
+  if (progress >= RING_SCALE_FRAC) return 1.0;
+  return Math.max(0, Math.min(1, progress / RING_SCALE_FRAC));
+}
+
+function ringProgressToRadiusFrac(progress: number): number {
+  if (progress <= RING_SCALE_FRAC) return R_INNER;
+  const moveP = Math.max(0, Math.min(1, (progress - RING_SCALE_FRAC) / RING_MOVE_FRAC));
+  return R_INNER + moveP * (1 - R_INNER);
+}
+
+function traceFivePointStar(ctx: CanvasRenderingContext2D, radius: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? radius : radius * 0.46;
+    const a = (i * Math.PI) / 5 - Math.PI / 2;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+}
 
 // Exact measured pixel ratio of the judgment ring inside `public/skin/outline.png` (980x980):
 // ring radius = 480.5px, half-width = 490px -> 480.5 / 490 = 0.980612
@@ -344,6 +380,9 @@ export class MaiRenderer {
   private holdsBuf: RenderNote[] = [];
   private touchBuf: RenderNote[] = [];
   private tapsBuf: RenderNote[] = [];
+  private eachNotesBuf: RenderNote[] = [];
+  private eachBtnMask: Uint8Array = new Uint8Array(8);
+  private eachBtnList: Int8Array = new Int8Array(8);
   private doubleStarKeys = new Set<string>();
   private slideHeadCounts = new Map<string, number>();
 
@@ -719,8 +758,16 @@ export class MaiRenderer {
     // 5. Official Judgment Ring (`outline.png`) cleanly inside the 1.125R glass screen!
     this.drawJudgmentRing(ctx, cx, cy, R, snap?.active_button_mask ?? 0);
 
+    // Precompute zero-GC animation scalars for Break shimmer (533.3ms BreakShine.anim) & EX breath
+    const snapTime = snap?.time ?? nowMs * 0.001;
+    const breakPhase =
+      (((snapTime % BREAK_SHIMMER_PERIOD) + BREAK_SHIMMER_PERIOD) % BREAK_SHIMMER_PERIOD) /
+      BREAK_SHIMMER_PERIOD;
+    const breakPulse = breakPhase < 0.5 ? Math.sin(breakPhase * Math.PI * 2) : 0;
+    const exBreath = 0.88 + 0.12 * Math.sin(snapTime * 9.0);
+
     // 6. Render notes in canonical arcade layer order:
-    //    Slides -> EACH Guide Arcs -> Holds -> Touch/TouchHolds -> Taps/Stars
+    //    Slides -> TapLines -> EachLines -> TouchReserve -> Holds -> Touch/TouchHolds -> Taps/Stars
     if (snap && snap.notes.length > 0) {
       this.slidesBuf.length = 0;
       this.holdsBuf.length = 0;
@@ -747,20 +794,27 @@ export class MaiRenderer {
       }
 
       for (let i = 0; i < this.slidesBuf.length; i++) {
-        this.drawSlide(ctx, cx, cy, R, noteScale, this.slidesBuf[i]);
+        this.drawSlide(ctx, cx, cy, R, noteScale, this.slidesBuf[i], breakPulse);
       }
 
+      this.drawTapLines(ctx, cx, cy, R, noteScale, this.tapsBuf, this.holdsBuf);
       this.drawEachGuideArcs(ctx, cx, cy, R, this.tapsBuf, this.holdsBuf);
 
+      if (snap.touch_reserves && snap.touch_reserves.length > 0) {
+        this.drawTouchReserves(ctx, cx, cy, R, noteScale, snap.touch_reserves);
+      }
+
       for (let i = 0; i < this.holdsBuf.length; i++) {
-        this.drawHold(ctx, cx, cy, R, noteScale, this.holdsBuf[i]);
+        this.drawHold(ctx, cx, cy, R, noteScale, this.holdsBuf[i], snapTime, breakPulse, exBreath);
       }
       for (let i = 0; i < this.touchBuf.length; i++) {
-        this.drawTouchNote(ctx, cx, cy, R, noteScale, this.touchBuf[i]);
+        this.drawTouchNote(ctx, cx, cy, R, noteScale, this.touchBuf[i], snapTime);
       }
       for (let i = 0; i < this.tapsBuf.length; i++) {
-        this.drawTap(ctx, cx, cy, R, noteScale, this.tapsBuf[i]);
+        this.drawTap(ctx, cx, cy, R, noteScale, this.tapsBuf[i], breakPulse, exBreath);
       }
+    } else if (snap && snap.touch_reserves && snap.touch_reserves.length > 0) {
+      this.drawTouchReserves(ctx, cx, cy, R, noteScale, snap.touch_reserves);
     }
 
     // 7. Judgment Popups, Hit Bursts & Fireworks
@@ -1017,6 +1071,60 @@ export class MaiRenderer {
     }
   }
 
+  private drawTapLines(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    noteScale: number,
+    taps: RenderNote[],
+    holds: RenderNote[]
+  ): void {
+    const arcHalfSpan = 0.279; // ±16 deg
+    const arcLw = Math.max(1.8, R * 0.011 * noteScale);
+    const tickLw = Math.max(1.4, R * 0.008);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    const drawOne = (n: RenderNote, isHold: boolean) => {
+      if (n.progress <= RING_LINE_MIN_PROGRESS || n.progress > 1.02) return;
+      if (isHold && n.hold_ratio > 0) return;
+
+      const r = ringProgressToRadiusFrac(n.progress) * R;
+      const fade = Math.min(1, (n.progress - RING_LINE_MIN_PROGRESS) / 0.14);
+      const a = BUTTON_ANGLES[n.button % 8];
+
+      const strokeColor = n.is_break
+        ? `rgba(255, 85, 51, ${(0.38 * fade).toFixed(3)})`
+        : n.is_each
+        ? `rgba(250, 204, 21, ${(0.34 * fade).toFixed(3)})`
+        : n.is_star
+        ? `rgba(56, 189, 248, ${(0.28 * fade).toFixed(3)})`
+        : `rgba(255, 112, 184, ${(0.26 * fade).toFixed(3)})`;
+
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = arcLw;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, a - arcHalfSpan, a + arcHalfSpan);
+      ctx.stroke();
+
+      // Subtle radial pointer tick inward from the approach arc
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      ctx.lineWidth = tickLw;
+      ctx.beginPath();
+      ctx.moveTo(cx + cosA * r * 0.91, cy + sinA * r * 0.91);
+      ctx.lineTo(cx + cosA * r, cy + sinA * r);
+      ctx.stroke();
+    };
+
+    for (let i = 0; i < taps.length; i++) drawOne(taps[i], false);
+    for (let i = 0; i < holds.length; i++) drawOne(holds[i], true);
+
+    ctx.restore();
+  }
+
   private drawEachGuideArcs(
     ctx: CanvasRenderingContext2D,
     cx: number,
@@ -1025,42 +1133,243 @@ export class MaiRenderer {
     taps: RenderNote[],
     holds: RenderNote[]
   ): void {
-    const buckets = new Map<number, RenderNote[]>();
-    const addNote = (n: RenderNote) => {
-      if (!n.is_each || n.progress < 0 || n.progress > 1.05) return;
-      const key = Math.round(n.time * 400);
-      let arr = buckets.get(key);
-      if (!arr) {
-        arr = [];
-        buckets.set(key, arr);
-      }
-      arr.push(n);
-    };
-    for (let i = 0; i < taps.length; i++) addNote(taps[i]);
-    for (let i = 0; i < holds.length; i++) addNote(holds[i]);
+    const buf = this.eachNotesBuf;
+    buf.length = 0;
 
-    if (buckets.size === 0) return;
-
-    ctx.lineWidth = Math.max(2.2, R * 0.016);
-    for (const g of buckets.values()) {
-      if (g.length < 2) continue;
-      // Compute radius matching official spawn-then-fly curve (holds at 0.25R during spawn, then travels 0.25R -> 1.0R)
-      const p = g[0].progress;
-      const moveP = Math.max(0, (p - 0.25) / 0.75);
-      const arcR = (0.25 + Math.min(1, moveP) * 0.75) * R;
-      const alpha = Math.min(0.88, Math.max(0, p * 3.0));
-      ctx.strokeStyle = `rgba(253, 224, 71, ${alpha.toFixed(2)})`;
-
-      const buttons = [...new Set(g.map((n) => n.button % 8))].sort((a, b) => a - b);
-      for (let i = 0; i < buttons.length - 1; i++) {
-        const a0 = BUTTON_ANGLES[buttons[i]];
-        const a1 = BUTTON_ANGLES[buttons[i + 1]];
-        const ccw = a1 - a0 > Math.PI;
-        ctx.beginPath();
-        ctx.arc(cx, cy, arcR, a0, a1, ccw);
-        ctx.stroke();
+    for (let i = 0; i < taps.length; i++) {
+      const n = taps[i];
+      if (n.is_each && n.progress > RING_LINE_MIN_PROGRESS && n.progress <= 1.02) {
+        buf.push(n);
       }
     }
+    for (let i = 0; i < holds.length; i++) {
+      const n = holds[i];
+      if (
+        n.is_each &&
+        n.hold_ratio <= 0 &&
+        n.progress > RING_LINE_MIN_PROGRESS &&
+        n.progress <= 1.02
+      ) {
+        buf.push(n);
+      }
+    }
+    if (buf.length < 2) return;
+
+    buf.sort((a, b) => a.time - b.time);
+
+    const outerLw = Math.max(3.6, R * 0.022);
+    const innerLw = Math.max(1.6, R * 0.01);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    let idx = 0;
+    while (idx < buf.length) {
+      const first = buf[idx];
+      let end = idx + 1;
+      while (end < buf.length && Math.abs(buf[end].time - first.time) <= 0.0025) {
+        end++;
+      }
+
+      if (end - idx >= 2) {
+        this.eachBtnMask.fill(0);
+        for (let k = idx; k < end; k++) {
+          this.eachBtnMask[buf[k].button % 8] = 1;
+        }
+        let btnCount = 0;
+        for (let b = 0; b < 8; b++) {
+          if (this.eachBtnMask[b]) {
+            this.eachBtnList[btnCount++] = b;
+          }
+        }
+
+        if (btnCount >= 2) {
+          const arcR = ringProgressToRadiusFrac(first.progress) * R;
+          const alpha = Math.min(1, (first.progress - RING_LINE_MIN_PROGRESS) / 0.14);
+
+          let aStart = 0;
+          let aEnd = Math.PI * 2;
+          if (btnCount < 8) {
+            let maxGap = 0;
+            let startBtn = this.eachBtnList[0];
+            for (let j = 0; j < btnCount; j++) {
+              const curr = this.eachBtnList[j];
+              const next = j + 1 < btnCount ? this.eachBtnList[j + 1] : this.eachBtnList[0];
+              const gap = j + 1 < btnCount ? next - curr : next + 8 - curr;
+              if (gap > maxGap) {
+                maxGap = gap;
+                startBtn = next;
+              }
+            }
+            aStart = BUTTON_ANGLES[startBtn];
+            aEnd = aStart + (8 - maxGap) * (Math.PI / 4);
+          }
+
+          // Pass 1: warm gold outer arc
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.lineWidth = outerLw;
+          ctx.strokeStyle = `rgba(255, 210, 48, ${(0.58 * alpha).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(cx, cy, arcR, aStart, aEnd);
+          ctx.stroke();
+
+          // Pass 2: crisp additive bright-gold inner core (zero shadowBlur)
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.lineWidth = innerLw;
+          ctx.strokeStyle = `rgba(255, 250, 180, ${(0.85 * alpha).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(cx, cy, arcR, aStart, aEnd);
+          ctx.stroke();
+        }
+      }
+
+      idx = end;
+    }
+
+    ctx.restore();
+  }
+
+  private drawTouchReserves(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    noteScale: number,
+    reserves: TouchReserveHint[]
+  ): void {
+    const borderSize = R * 0.475 * noteScale;
+    const r1 = borderSize * 0.56;
+    const arm1 = borderSize * 0.15;
+    const r2 = borderSize * 0.69;
+    const arm2 = borderSize * 0.13;
+    const lw1 = Math.max(2.2, R * 0.013);
+    const lw2 = Math.max(1.8, R * 0.01);
+
+    const strokeDiamondBrackets = (
+      r: number,
+      arm: number,
+      lw: number,
+      isHold: boolean,
+      baseColor: string
+    ) => {
+      ctx.lineWidth = lw;
+      for (let k = 0; k < 4; k++) {
+        ctx.save();
+        ctx.rotate((k * Math.PI) / 2 + Math.PI / 4);
+        ctx.strokeStyle = isHold ? TOUCHHOLD_CORNER_COLORS[k] : baseColor;
+        ctx.beginPath();
+        ctx.moveTo(-arm, -r + arm);
+        ctx.lineTo(0, -r);
+        ctx.lineTo(arm, -r + arm);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let i = 0; i < reserves.length; i++) {
+      const hint = reserves[i];
+      if (hint.count < 1) continue;
+
+      const px = cx + hint.x * R;
+      const py = cy + hint.y * R;
+      const baseColor = hint.is_each ? '#facc15' : '#38bdf8';
+
+      ctx.save();
+      ctx.translate(px, py);
+
+      // Layer 1 (count >= 1, official touch_border_2)
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.8;
+      strokeDiamondBrackets(r1, arm1, lw1, hint.is_hold, baseColor);
+
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.26;
+      strokeDiamondBrackets(r1, arm1, lw1 * 1.45, hint.is_hold, baseColor);
+
+      // Layer 2 (count >= 2, official touch_border_3)
+      if (hint.count >= 2) {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 0.52;
+        strokeDiamondBrackets(r2, arm2, lw2, hint.is_hold, baseColor);
+      }
+
+      // Compact extra indicator for 3+ queued touches on the same sensor
+      if (hint.count >= 3) {
+        const badgeY = r2 + R * 0.048;
+        const badgeW = Math.max(22, R * 0.11);
+        const badgeH = Math.max(13, R * 0.056);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.beginPath();
+        ctx.roundRect(-badgeW * 0.5, badgeY - badgeH * 0.5, badgeW, badgeH, badgeH * 0.5);
+        ctx.fill();
+        ctx.fillStyle = hint.is_hold ? '#fde047' : baseColor;
+        ctx.font = `800 ${Math.max(9, Math.round(R * 0.038))}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`+${hint.count}`, 0, badgeY + 0.5);
+      }
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private drawHoldSparks(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    snapTime: number,
+    isBreak: boolean
+  ): void {
+    const pulse = 0.78 + 0.22 * Math.sin(snapTime * 28.0);
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Pulsing golden hold ring
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * (0.94 + 0.08 * pulse), 0, Math.PI * 2);
+    ctx.strokeStyle = isBreak
+      ? `rgba(255, 248, 210, ${(0.55 * pulse).toFixed(3)})`
+      : `rgba(255, 227, 0, ${(0.48 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(2.5, radius * 0.22);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.86, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255, 252, 225, ${(0.68 * pulse).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.4, radius * 0.09);
+    ctx.stroke();
+
+    // 6 rotating outward spark ticks (HoldEffectDisplayer)
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(1.8, radius * 0.11);
+    const baseAngle = snapTime * 5.2;
+    for (let k = 0; k < 6; k++) {
+      const a = baseAngle + (k * Math.PI) / 3;
+      const twinkle = 0.45 + 0.55 * Math.sin(snapTime * 19.0 + k * 1.9);
+      const rIn = radius * (0.92 + 0.12 * twinkle);
+      const rOut = radius * (1.28 + 0.24 * twinkle);
+      ctx.strokeStyle =
+        isBreak && k % 2 === 0
+          ? `rgba(255, 250, 220, ${(0.72 * twinkle).toFixed(3)})`
+          : `rgba(255, 227, 0, ${(0.66 * twinkle).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+      ctx.lineTo(Math.cos(a) * rOut, Math.sin(a) * rOut);
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   private drawTap(
@@ -1069,16 +1378,17 @@ export class MaiRenderer {
     cy: number,
     R: number,
     noteScale: number,
-    note: RenderNote
+    note: RenderNote,
+    breakPulse: number,
+    exBreath: number
   ): void {
+    const destScale = ringProgressToScale(note.progress);
+    if (destScale <= 0.01) return;
+
     const px = cx + note.x * R;
     const py = cy + note.y * R;
-    // Official maimai DX spawn-then-fly: grows 0.2 -> 1.0 during p ∈ [0, 0.25], then travels at 100% full size!
-    const spawnScale =
-      note.progress < 0.25
-        ? Math.max(0.2, Math.min(1.0, 0.2 + (Math.max(0, note.progress) / 0.25) * 0.8))
-        : 1.0;
-    const alpha = Math.max(0, Math.min(1, (note.progress + 0.06) * 5.0));
+    const spawnScale = destScale;
+    const alpha = Math.max(0, Math.min(1, destScale * 2.5));
 
     if (note.is_star) {
       // Fade out an unjudged Tap Star cleanly past the judgment line so it never double-draws
@@ -1110,6 +1420,23 @@ export class MaiRenderer {
       ctx.globalAlpha = starAlpha;
       ctx.translate(px, py);
       ctx.rotate(note.star_angle);
+
+      // Official EX Star luminous halo (zero shadowBlur)
+      if (note.is_ex) {
+        const exRgb = note.is_each || note.is_break ? '255, 254, 119' : '255, 255, 255';
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        traceFivePointStar(ctx, size * 0.56);
+        ctx.strokeStyle = `rgba(${exRgb}, ${(0.28 * exBreath).toFixed(3)})`;
+        ctx.lineWidth = Math.max(3, size * 0.16);
+        ctx.stroke();
+        traceFivePointStar(ctx, size * 0.51);
+        ctx.strokeStyle = `rgba(${exRgb}, ${(0.65 * exBreath).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.5, size * 0.065);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (exImg) {
         const es = size * 1.14;
         ctx.drawImage(exImg, -es * 0.5, -es * 0.5, es, es);
@@ -1123,6 +1450,22 @@ export class MaiRenderer {
           note.is_break ? '#ff5500' : note.is_each ? '#facc15' : '#38bdf8'
         );
       }
+
+      // Official Break Star additive 533ms shimmer (BreakShine.anim)
+      if (note.is_break) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        traceFivePointStar(ctx, size * 0.52);
+        ctx.strokeStyle = `rgba(255, 190, 60, ${(0.22 + 0.35 * breakPulse).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2.5, size * 0.13);
+        ctx.stroke();
+        traceFivePointStar(ctx, size * 0.45);
+        ctx.strokeStyle = `rgba(255, 240, 190, ${(0.18 + 0.38 * breakPulse).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.4, size * 0.055);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.restore();
       return;
     }
@@ -1136,7 +1479,27 @@ export class MaiRenderer {
     const img = this.skin.get(tapKey);
     const exImg = note.is_ex ? this.skin.get('tap_ex') : null;
 
+    ctx.save();
     ctx.globalAlpha = alpha;
+
+    // Official EX Tap luminous halo (zero shadowBlur)
+    if (note.is_ex) {
+      const exRgb = note.is_each || note.is_break ? '255, 254, 119' : '255, 172, 225';
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.beginPath();
+      ctx.arc(px, py, size * 0.54, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${exRgb}, ${(0.28 * exBreath).toFixed(3)})`;
+      ctx.lineWidth = Math.max(3, size * 0.16);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(px, py, size * 0.49, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${exRgb}, ${(0.65 * exBreath).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.5, size * 0.065);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (exImg) {
       const es = size * 1.14;
       ctx.drawImage(exImg, px - es * 0.5, py - es * 0.5, es, es);
@@ -1157,7 +1520,25 @@ export class MaiRenderer {
       ctx.fillStyle = '#0f172a';
       ctx.fill();
     }
-    ctx.globalAlpha = 1;
+
+    // Official Break Tap additive 533ms shimmer (BreakShine.anim)
+    if (note.is_break) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.beginPath();
+      ctx.arc(px, py, size * 0.51, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 190, 60, ${(0.22 + 0.35 * breakPulse).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2.5, size * 0.13);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(px, py, size * 0.44, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 240, 190, ${(0.18 + 0.38 * breakPulse).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.4, size * 0.055);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
   }
 
   private drawHold(
@@ -1166,17 +1547,18 @@ export class MaiRenderer {
     cy: number,
     R: number,
     noteScale: number,
-    note: RenderNote
+    note: RenderNote,
+    snapTime: number,
+    breakPulse: number,
+    exBreath: number
   ): void {
+    const destScale = note.hold_ratio > 0 ? 1.0 : ringProgressToScale(note.progress);
+    if (destScale <= 0.01) return;
+
     const a = BUTTON_ANGLES[note.button % 8];
-    const headMove = Math.max(0, Math.min(1, (note.progress - 0.25) / 0.75));
-    const tailMove = Math.max(0, Math.min(1, (note.tail_progress - 0.25) / 0.75));
-    const headR = (0.25 + headMove * 0.75) * R;
-    const tailR = (0.25 + tailMove * 0.75) * R;
-    const spawnScale =
-      note.progress < 0.25
-        ? Math.max(0.25, Math.min(1.0, 0.25 + (Math.max(0, note.progress) / 0.25) * 0.75))
-        : 1.0;
+    const headR = ringProgressToRadiusFrac(note.progress) * R;
+    const tailR = ringProgressToRadiusFrac(note.tail_progress) * R;
+    const spawnScale = Math.max(0.15, destScale);
 
     const w = R * 0.258 * noteScale * spawnScale;
     const len = Math.max(w * 0.65, headR - tailR + w * 0.5);
@@ -1205,6 +1587,23 @@ export class MaiRenderer {
     ctx.rotate(a + Math.PI / 2);
 
     const yTop = -midR - len * 0.5;
+
+    // Official EX Hold luminous capsule halo (zero shadowBlur)
+    if (note.is_ex && !isDropped) {
+      const exRgb = note.is_each || note.is_break ? '255, 254, 119' : '255, 172, 225';
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.beginPath();
+      ctx.roundRect(-w * 0.52, yTop - w * 0.02, w * 1.04, len + w * 0.04, w * 0.5);
+      ctx.strokeStyle = `rgba(${exRgb}, ${(0.28 * exBreath).toFixed(3)})`;
+      ctx.lineWidth = Math.max(3, w * 0.16);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(${exRgb}, ${(0.65 * exBreath).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.5, w * 0.065);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (img) {
       if (exImg) {
         this.drawHold3Slice(ctx, exImg, -w * 0.54, yTop - w * 0.04, w * 1.08, len + w * 0.08);
@@ -1220,12 +1619,24 @@ export class MaiRenderer {
       ctx.stroke();
     }
 
-    if (note.is_holding) {
+    // Official Break Hold additive 533ms capsule shimmer (BreakShine.anim)
+    if (note.is_break && !isDropped) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
       ctx.beginPath();
-      ctx.arc(0, -headR, w * 0.52, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(254, 240, 138, 0.9)';
-      ctx.lineWidth = 3;
+      ctx.roundRect(-w * 0.47, yTop + w * 0.02, w * 0.94, len - w * 0.04, w * 0.45);
+      ctx.strokeStyle = `rgba(255, 190, 60, ${(0.22 + 0.34 * breakPulse).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2.5, w * 0.12);
       ctx.stroke();
+      ctx.strokeStyle = `rgba(255, 240, 190, ${(0.18 + 0.35 * breakPulse).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.4, w * 0.05);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Official active Hold golden pulse ring + rotating sparks
+    if (note.is_holding) {
+      this.drawHoldSparks(ctx, 0, -headR, w * 0.52, snapTime, note.is_break);
     }
 
     ctx.restore();
@@ -1265,18 +1676,22 @@ export class MaiRenderer {
     cy: number,
     R: number,
     noteScale: number,
-    note: RenderNote
+    note: RenderNote,
+    breakPulse: number
   ): void {
     const cached = this.slideCache.get(note.id);
     if (!cached) return;
 
     const baseAlpha = Math.max(0, Math.min(1, note.slide_alpha));
+    // Official SlideBase.SlideBarFadeIn rule: Break Slide shimmer activates ONLY once fully faded in (>= 0.99)!
+    const shimmerActive = note.is_break && baseAlpha >= 0.99;
 
     if (cached.isWifi) {
       // Official 11-bar expanding maimai DX WiFi fan (`wifi_0..10.png`, `wifi_each_*`, `wifi_break_*`)!
       const variant = note.is_break ? 'break' : note.is_each ? 'each' : 'normal';
       const fallbackColor = note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8';
       if (baseAlpha > 0.005) {
+        ctx.save();
         ctx.globalAlpha = baseAlpha;
         for (let i = 0; i < cached.wifiBars.length; i++) {
           const bar = cached.wifiBars[i];
@@ -1291,6 +1706,11 @@ export class MaiRenderer {
           ctx.rotate(bar.rad);
           if (img) {
             ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
+            if (shimmerActive && breakPulse > 0.02) {
+              ctx.globalCompositeOperation = 'lighter';
+              ctx.globalAlpha = 0.2 + 0.34 * breakPulse;
+              ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
+            }
           } else {
             ctx.strokeStyle = fallbackColor;
             ctx.lineWidth = Math.max(3, R * 0.025);
@@ -1299,10 +1719,15 @@ export class MaiRenderer {
             ctx.lineTo(0, dh * 0.3);
             ctx.lineTo(dw * 0.45, -dh * 0.35);
             ctx.stroke();
+            if (shimmerActive && breakPulse > 0.02) {
+              ctx.globalCompositeOperation = 'lighter';
+              ctx.strokeStyle = `rgba(255, 225, 130, ${(0.22 + 0.35 * breakPulse).toFixed(3)})`;
+              ctx.stroke();
+            }
           }
           ctx.restore();
         }
-        ctx.globalAlpha = 1;
+        ctx.restore();
       }
 
       // Official 3 synchronized sweeping WiFi stars (grow 0.5 -> 1.38 during wait, oriented along each lane)!
@@ -1311,7 +1736,7 @@ export class MaiRenderer {
         const grow = u > 0 ? 1 : Math.max(0, Math.min(1, note.hold_ratio));
         const starAlpha = u > 0 ? 1 : grow;
         if (starAlpha > 0.01) {
-          const starScale = u > 0 ? 1.32 : 0.5 + grow * 0.82;
+          const starScale = u > 0 ? 1.38 : 0.5 + grow * 0.88;
           const starSize = R * 0.23 * noteScale * starScale;
           const starKey: SkinKey = note.is_break
             ? 'star_break'
@@ -1339,6 +1764,13 @@ export class MaiRenderer {
               ctx.drawImage(starImg, -starSize * 0.5, -starSize * 0.5, starSize, starSize);
             } else {
               this.drawFallbackStar(ctx, starSize * 0.5, fallbackColor);
+            }
+            if (note.is_break) {
+              ctx.globalCompositeOperation = 'lighter';
+              traceFivePointStar(ctx, starSize * 0.5);
+              ctx.strokeStyle = `rgba(255, 200, 75, ${(0.22 + 0.35 * breakPulse).toFixed(3)})`;
+              ctx.lineWidth = Math.max(2, starSize * 0.11);
+              ctx.stroke();
             }
             ctx.restore();
           }
@@ -1369,12 +1801,13 @@ export class MaiRenderer {
         chevW,
         chevH,
         baseAlpha,
-        note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
+        note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8',
+        shimmerActive ? breakPulse : -1
       );
     }
 
-    // Official `SlideRoot` guide star: fades & scales 0.5 -> 1.42 during `[note.time, slide_start]`,
-    // then glides at full `1.42x` size aligned along the slide track tangent (`note.star_angle`).
+    // Official `SlideRoot` guide star: fades & scales 0.5 -> 1.45 during `[note.time, slide_start]`,
+    // then glides at full `1.45x` size aligned along the slide track tangent (`note.star_angle`).
     if (note.slide_star_u >= 0) {
       const moving = note.slide_star_u > 0;
       const grow = moving ? 1 : Math.max(0, Math.min(1, note.hold_ratio));
@@ -1382,7 +1815,7 @@ export class MaiRenderer {
       if (starAlpha > 0.01) {
         const sx = cx + note.x * R;
         const sy = cy + note.y * R;
-        const starScale = moving ? 1.42 : 0.5 + grow * 0.92;
+        const starScale = moving ? 1.45 : 0.5 + grow * 0.95;
         const starSize = R * 0.2625 * noteScale * starScale;
         const starKey: SkinKey = note.is_break
           ? 'star_break'
@@ -1404,6 +1837,17 @@ export class MaiRenderer {
             note.is_break ? '#ff6b1a' : note.is_each ? '#fde047' : '#38bdf8'
           );
         }
+        if (note.is_break) {
+          ctx.globalCompositeOperation = 'lighter';
+          traceFivePointStar(ctx, starSize * 0.51);
+          ctx.strokeStyle = `rgba(255, 195, 65, ${(0.22 + 0.35 * breakPulse).toFixed(3)})`;
+          ctx.lineWidth = Math.max(2.4, starSize * 0.12);
+          ctx.stroke();
+          traceFivePointStar(ctx, starSize * 0.44);
+          ctx.strokeStyle = `rgba(255, 240, 190, ${(0.18 + 0.36 * breakPulse).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.4, starSize * 0.055);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -1420,8 +1864,13 @@ export class MaiRenderer {
     w: number,
     h: number,
     alpha: number,
-    fallbackColor: string
+    fallbackColor: string,
+    breakShimmerPulse: number
   ): void {
+    const doShimmer = breakShimmerPulse >= 0;
+    const shimmerAlpha = doShimmer ? 0.18 + 0.32 * breakShimmerPulse : 0;
+
+    ctx.save();
     ctx.globalAlpha = alpha;
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
@@ -1433,6 +1882,11 @@ export class MaiRenderer {
       if (img) {
         ctx.rotate(c.angle + Math.PI);
         ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
+        if (doShimmer && shimmerAlpha > 0.02) {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = shimmerAlpha;
+          ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
+        }
       } else {
         ctx.rotate(c.angle);
         ctx.strokeStyle = fallbackColor;
@@ -1442,10 +1896,15 @@ export class MaiRenderer {
         ctx.lineTo(w * 0.35, 0);
         ctx.lineTo(-w * 0.45, h * 0.4);
         ctx.stroke();
+        if (doShimmer && shimmerAlpha > 0.02) {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = `rgba(255, 225, 130, ${shimmerAlpha.toFixed(3)})`;
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
   private drawTouchNote(
@@ -1454,7 +1913,8 @@ export class MaiRenderer {
     cy: number,
     R: number,
     noteScale: number,
-    note: RenderNote
+    note: RenderNote,
+    snapTime: number
   ): void {
     const px = cx + note.x * R;
     const py = cy + note.y * R;
@@ -1462,7 +1922,7 @@ export class MaiRenderer {
     const p = Math.min(1, rawP);
     const isHold = note.kind === 'TouchHold';
     const isDropped = isHold && note.hold_ratio > 0.015 && !note.is_holding;
-    const arrived = rawP >= 0.985 || (isHold && note.hold_ratio > 0);
+    const arrived = rawP >= 0.995 || (isHold && note.hold_ratio > 0);
 
     // Exact official SDGB_160 sprite proportions (`R = 480 px`):
     // - `touch.png` / `touchhold_0..3.png`: 112x82 -> 0.2333 R x 0.1708 R
@@ -1485,12 +1945,10 @@ export class MaiRenderer {
     if (p >= 1) {
       extraSpread = 0;
     } else if (p > 0.2) {
-      const moveFrac = (p - 0.2) / 0.8; // 0..1
-      const expDist = Math.max(
-        0,
-        Math.min(0.4, -Math.exp(8 * ((moveFrac - 1) * 0.43) - 0.85) + 0.42)
-      );
-      extraSpread = (expDist / 0.4) * maxExtraSpread;
+      const u = (p - 0.2) / 0.8; // 0..1
+      const rawDist = -Math.exp(-3.44 * (1 - u) - 0.85) + 0.42;
+      const spreadFrac = Math.max(0, Math.min(1, rawDist / 0.4));
+      extraSpread = spreadFrac * maxExtraSpread;
     }
     const spread = closedOffset + extraSpread;
 
@@ -1598,23 +2056,367 @@ export class MaiRenderer {
       ctx.setLineDash([]);
     }
 
+    // Active TouchHold rotating golden sparks (`HoldEffectDisplayer`)
+    if (isHold && note.is_holding) {
+      this.drawHoldSparks(ctx, 0, 0, borderSize * 0.36, snapTime, false);
+    }
+
     ctx.restore();
   }
 
   private drawFallbackStar(ctx: CanvasRenderingContext2D, radius: number, fill: string): void {
-    ctx.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? radius : radius * 0.46;
-      const a = (i * Math.PI) / 5 - Math.PI / 2;
-      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    }
-    ctx.closePath();
+    traceFivePointStar(ctx, radius);
     ctx.fillStyle = fill;
     ctx.fill();
     ctx.lineWidth = 2.4;
     ctx.strokeStyle = '#ffffff';
     ctx.stroke();
+  }
+
+  private drawHanabi(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    px: number,
+    py: number,
+    age: number
+  ): void {
+    if (age < 0 || age > 0.85) return;
+
+    ctx.save();
+    // Clip strictly inside circular glass screen so edge Hanabi blooms never bleed onto white bezel!
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * SCREEN_OUTER_R, 0, Math.PI * 2);
+    ctx.clip();
+
+    ctx.translate(px, py);
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Layer 1 (`ColorBall` inner flash): 0..0.19s rapid bright warm-white/pink bloom
+    if (age < 0.19) {
+      const t1 = age / 0.19;
+      const r1 = R * (0.06 + t1 * 0.2);
+      const a1 = (1 - t1) * (1 - t1) * 0.9;
+      ctx.fillStyle = `rgba(255, 224, 244, ${(a1 * 0.52).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, r1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 250, 252, ${a1.toFixed(3)})`;
+      ctx.lineWidth = Math.max(2, R * 0.024 * (1 - t1));
+      ctx.stroke();
+    }
+
+    // Layer 2 (`ColorBallBig` pastel outer halo): 0..0.48s soft rose-pink & cyan wash
+    if (age < 0.48) {
+      const t2 = age / 0.48;
+      const ease2 = 1 - (1 - t2) * (1 - t2);
+      const r2 = R * (0.2 + ease2 * 0.34);
+      const a2 = (1 - t2) * 0.48;
+      ctx.strokeStyle = `rgba(244, 114, 182, ${a2.toFixed(3)})`;
+      ctx.lineWidth = Math.max(4, R * 0.075 * (1 - t2 * 0.7));
+      ctx.beginPath();
+      ctx.arc(0, 0, r2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(103, 232, 249, ${(a2 * 0.75).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2.5, R * 0.04 * (1 - t2 * 0.65));
+      ctx.beginPath();
+      ctx.arc(0, 0, r2 * 0.78, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Layer 3 (`Firework` rotating multi-ring starburst): 0.03..0.55s (smoothly finishes before 0.55s prune)
+    if (age >= 0.025 && age < 0.56) {
+      const t3 = Math.min(1, (age - 0.025) / 0.525);
+      const ease3 = 1 - (1 - t3) * (1 - t3) * (1 - t3);
+      const outerR = R * (0.08 + ease3 * 0.76);
+      const rot = -1.13 * ease3; // smooth -65 deg rotation
+      const fade3 = t3 < 0.15 ? t3 / 0.15 : Math.max(0, 1 - (t3 - 0.15) / 0.85);
+
+      ctx.save();
+      ctx.rotate(rot);
+
+      // 4 staggered glowing pastel rings (Lavender, Gold, Cyan, Pink)
+      const ringLw = Math.max(1.8, R * 0.018 * (1 - t3 * 0.6));
+      ctx.lineWidth = ringLw;
+
+      ctx.strokeStyle = `rgba(192, 132, 252, ${(fade3 * 0.55).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR * 0.52, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(253, 224, 71, ${(fade3 * 0.65).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR * 0.7, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(103, 232, 249, ${(fade3 * 0.72).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR * 0.85, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 133, 192, ${(fade3 * 0.78).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 12 staggered starburst petals (alternating 0.76r and 0.98r)
+      const petalLen = Math.max(5, R * 0.055 * (1 - t3 * 0.35));
+      const petalHalfW = petalLen * 0.34;
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        const dist = outerR * (k % 2 === 0 ? 0.98 : 0.76);
+        const col =
+          k % 3 === 0
+            ? `rgba(255, 133, 192, ${(fade3 * 0.88).toFixed(3)})`
+            : k % 3 === 1
+            ? `rgba(103, 232, 249, ${(fade3 * 0.88).toFixed(3)})`
+            : `rgba(253, 224, 71, ${(fade3 * 0.88).toFixed(3)})`;
+        ctx.save();
+        ctx.rotate(a);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(dist - petalLen * 0.55, 0);
+        ctx.lineTo(dist, -petalHalfW);
+        ctx.lineTo(dist + petalLen * 0.65, 0);
+        ctx.lineTo(dist, petalHalfW);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 16 radial sparkle streaks shooting outward with twinkling opacity
+      ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(1.5, R * 0.011 * (1 - t3 * 0.5));
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2 + 0.196;
+        const twinkle = 0.45 + 0.55 * Math.sin(t3 * 22 + k * 2.1);
+        const rStart = outerR * (0.68 + 0.14 * (k % 2));
+        const rEnd = outerR * (1.06 + 0.12 * twinkle);
+        ctx.strokeStyle =
+          k % 2 === 0
+            ? `rgba(255, 250, 210, ${(fade3 * twinkle * 0.85).toFixed(3)})`
+            : `rgba(255, 180, 225, ${(fade3 * twinkle * 0.82).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * rStart, Math.sin(a) * rStart);
+        ctx.lineTo(Math.cos(a) * rEnd, Math.sin(a) * rEnd);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private drawSlideOkBanner(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    R: number,
+    noteScale: number,
+    eff: JudgeEffect,
+    showFastLate: boolean
+  ): void {
+    const age = eff.age;
+    if (age < 0 || age > 0.5) return;
+
+    // Official StarOver.anim envelope: 0..33ms fade-in, 33..283ms hold, 283..500ms fade-out
+    const alpha =
+      age < 0.033
+        ? age / 0.033
+        : age < 0.283
+        ? 1.0
+        : Math.max(0, 1 - (age - 0.283) / 0.217);
+    if (alpha <= 0.01) return;
+
+    const popScale =
+      age < 0.06
+        ? 0.85 + (age / 0.06) * 0.19
+        : age < 0.14
+        ? 1.04 - ((age - 0.06) / 0.08) * 0.04
+        : 1.0;
+
+    let label = 'CRITICAL';
+    let mainColor = '#ffd700';
+    let edgeColor = '#fffbeb';
+    if (eff.judgment === 'CriticalPerfect') {
+      label = 'CRITICAL';
+      mainColor = '#ffd700';
+      edgeColor = '#fffbeb';
+    } else if (eff.judgment === 'PerfectHigh' || eff.judgment === 'PerfectLow') {
+      mainColor = '#ffe066';
+      if (showFastLate && eff.fast_late === 'Fast') {
+        label = 'FAST PERFECT';
+        edgeColor = '#38bdf8';
+      } else if (showFastLate && eff.fast_late === 'Late') {
+        label = 'LATE PERFECT';
+        edgeColor = '#fb7185';
+      } else {
+        label = 'PERFECT';
+        edgeColor = '#fb923c';
+      }
+    } else if (
+      eff.judgment === 'GreatHigh' ||
+      eff.judgment === 'GreatMid' ||
+      eff.judgment === 'GreatLow'
+    ) {
+      if (eff.fast_late === 'Fast') {
+        label = 'FAST GREAT';
+        mainColor = '#38bdf8';
+        edgeColor = '#bae6fd';
+      } else if (eff.fast_late === 'Late') {
+        label = 'LATE GREAT';
+        mainColor = '#ff6b9d';
+        edgeColor = '#fbcfe8';
+      } else {
+        label = 'GREAT';
+        mainColor = '#f472b6';
+        edgeColor = '#fbcfe8';
+      }
+    } else if (eff.judgment === 'Good') {
+      mainColor = '#4ade80';
+      if (eff.fast_late === 'Fast') {
+        label = 'FAST GOOD';
+        edgeColor = '#38bdf8';
+      } else if (eff.fast_late === 'Late') {
+        label = 'LATE GOOD';
+        edgeColor = '#fb7185';
+      } else {
+        label = 'GOOD';
+        edgeColor = '#86efac';
+      }
+    } else {
+      label = eff.fast_late === 'Late' ? 'TOO LATE' : 'MISS';
+      mainColor = '#94a3b8';
+      edgeColor = '#cbd5e1';
+    }
+
+    // Subtle endpoint completion spark at exact slide finish point
+    if (eff.judgment !== 'Miss' && age < 0.28) {
+      const bt = age / 0.28;
+      const ex = cx + eff.x * R;
+      const ey = cy + eff.y * R;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = (1 - bt) * 0.85;
+      ctx.strokeStyle = mainColor;
+      ctx.lineWidth = Math.max(2, (1 - bt) * (eff.is_break ? 7 : 4.5));
+      ctx.beginPath();
+      ctx.arc(ex, ey, R * (0.07 + bt * (eff.is_break ? 0.24 : 0.16)) * noteScale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Align cleanly with slide_angle while ALWAYS flipping upright (angle in [-PI/2, PI/2])!
+    let angle = eff.slide_angle ?? 0;
+    angle = Math.atan2(Math.sin(angle), Math.cos(angle));
+    if (angle > Math.PI / 2) angle -= Math.PI;
+    else if (angle < -Math.PI / 2) angle += Math.PI;
+
+    const fontPx = Math.max(11, Math.round(R * (eff.is_break ? 0.068 : 0.06) * noteScale));
+    const pillH = fontPx * 1.75;
+    const pillW = Math.max(fontPx * (label.length * 0.72 + 1.5), R * 0.34 * noteScale);
+    const halfW = pillW * 0.5;
+    const halfH = pillH * 0.5;
+
+    const breakImg = eff.is_break && eff.break_score > 0 ? this.skin.getBreakScore(eff.break_score) : null;
+    const breakW = breakImg ? R * 0.28 * noteScale : 0;
+    const breakH = breakImg
+      ? breakW * (breakImg.naturalHeight / Math.max(1, breakImg.naturalWidth))
+      : 0;
+    const extW = Math.max(halfW, breakW * 0.5);
+    const extH = halfH + (breakH > 0 ? breakH + 3 : 0);
+
+    // Pull banner inward toward playfield center using exact rotated-box projection onto the
+    // circular glass screen (`SCREEN_OUTER_R`) so it NEVER overflows onto the outer buttons!
+    const dist = Math.hypot(eff.x, eff.y);
+    let bx = cx + eff.x * R;
+    let by = cy + eff.y * R;
+    if (dist > 0.01) {
+      const radialAngle = Math.atan2(eff.y, eff.x);
+      const relA = radialAngle - angle;
+      const absCos = Math.abs(Math.cos(relA));
+      const absSin = Math.abs(Math.sin(relA));
+      const maxPop = 1.05;
+      const radExt = (extW * absCos + extH * absSin) * maxPop;
+      const tanExt = (extW * absSin + extH * absCos) * maxPop;
+      const safeScreenR = (SCREEN_OUTER_R - 0.03) * R;
+      const maxCenterR =
+        Math.sqrt(Math.max(0, safeScreenR * safeScreenR - tanExt * tanExt)) - radExt;
+      const clampedDist = Math.min(dist * 0.82, Math.max(0.18, maxCenterR / R));
+      const pullScale = clampedDist / dist;
+      bx = cx + eff.x * pullScale * R;
+      by = cy + eff.y * pullScale * R;
+    }
+
+    // BreakStarOver.anim 15Hz strobe (period = 66.7ms) for Break CP
+    const isBreakCpStrobe =
+      eff.is_break &&
+      eff.judgment === 'CriticalPerfect' &&
+      Math.sin((age / 0.0667) * Math.PI * 2) > 0;
+
+    ctx.save();
+    // Belt-and-suspenders clip to circular glass screen
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * SCREEN_OUTER_R, 0, Math.PI * 2);
+    ctx.clip();
+
+    ctx.translate(bx, by);
+    ctx.rotate(angle);
+    ctx.scale(popScale, popScale);
+    ctx.globalAlpha = alpha;
+
+    // Angled arcade ribbon backdrop
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, pillW, pillH, halfH * 0.55);
+    ctx.fill();
+
+    // Colored border + twin edge end-cap accents
+    ctx.strokeStyle = mainColor;
+    ctx.lineWidth = Math.max(1.8, R * 0.011);
+    ctx.stroke();
+
+    ctx.fillStyle = edgeColor;
+    const capW = Math.max(3.5, pillH * 0.16);
+    ctx.beginPath();
+    ctx.roundRect(-halfW + 3, -halfH * 0.58, capW, halfH * 1.16, capW * 0.5);
+    ctx.roundRect(halfW - 3 - capW, -halfH * 0.58, capW, halfH * 1.16, capW * 0.5);
+    ctx.fill();
+
+    // Break additive glint / 15Hz strobe
+    if (eff.is_break) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = isBreakCpStrobe
+        ? 'rgba(255, 250, 210, 0.85)'
+        : 'rgba(255, 200, 60, 0.42)';
+      ctx.lineWidth = Math.max(3, R * 0.018);
+      ctx.beginPath();
+      ctx.roundRect(-halfW, -halfH, pillW, pillH, halfH * 0.55);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Crisp bold upright uppercase label
+    ctx.font = `900 ${fontPx}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(2.6, fontPx * 0.22);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.strokeText(label, 0, 0.5);
+    ctx.fillStyle = isBreakCpStrobe ? '#fffbeb' : mainColor;
+    ctx.fillText(label, 0, 0.5);
+
+    // Optional Break Slide score below banner (still upright)
+    if (breakImg) {
+      ctx.drawImage(breakImg, -breakW * 0.5, halfH + 3, breakW, breakH);
+    }
+
+    ctx.restore();
   }
 
   private drawEffect(
@@ -1626,6 +2428,12 @@ export class MaiRenderer {
     eff: JudgeEffect,
     showFastLate: boolean
   ): void {
+    // Dedicated official oriented SlideOK endpoint banner for Slide judgments!
+    if (eff.is_slide) {
+      this.drawSlideOkBanner(ctx, cx, cy, R, noteScale, eff, showFastLate);
+      return;
+    }
+
     const t = Math.min(1, eff.age / 0.52);
     const alpha = 1 - t * t;
     const popScale = t < 0.14 ? 0.72 + (t / 0.14) * 0.36 : 1.08 - (t - 0.14) * 0.12;
@@ -1633,9 +2441,11 @@ export class MaiRenderer {
     const py = cy + eff.y * R;
 
     let burstColor = '#fde047';
+    let burstRgb = '255, 215, 0';
     let judgeKey: SkinKey = eff.is_break ? 'judge_cp_break' : 'judge_cp';
     if (eff.judgment === 'PerfectHigh' || eff.judgment === 'PerfectLow') {
       burstColor = '#fb923c';
+      burstRgb = '255, 190, 70';
       judgeKey = eff.is_break ? 'judge_p_break' : 'judge_p';
     } else if (
       eff.judgment === 'GreatHigh' ||
@@ -1643,44 +2453,156 @@ export class MaiRenderer {
       eff.judgment === 'GreatLow'
     ) {
       burstColor = '#f472b6';
+      burstRgb = '255, 107, 157';
       judgeKey = 'judge_great';
     } else if (eff.judgment === 'Good') {
       burstColor = '#4ade80';
+      burstRgb = '74, 222, 128';
       judgeKey = 'judge_good';
     } else if (eff.judgment === 'Miss') {
       burstColor = '#94a3b8';
+      burstRgb = '148, 163, 184';
       judgeKey = 'judge_miss';
     }
 
-    ctx.globalAlpha = alpha;
-
-    if (eff.judgment !== 'Miss') {
-      const burstR = R * (0.09 + t * (eff.is_break ? 0.3 : 0.21)) * noteScale;
-      ctx.beginPath();
-      ctx.arc(px, py, burstR, 0, Math.PI * 2);
-      ctx.strokeStyle = burstColor;
-      ctx.lineWidth = Math.max(2, (1 - t) * (eff.is_break ? 8 : 5));
-      ctx.stroke();
+    // 1. Multi-Ring Hanabi Fireworks (3-layer additive bloom, strictly clipped inside ring!)
+    if (eff.has_fireworks) {
+      this.drawHanabi(ctx, cx, cy, R, px, py, eff.age);
     }
 
-    if (eff.has_fireworks) {
-      const fwR = R * (0.12 + t * 0.44);
-      const pr = Math.max(2, R * 0.02 * (1 - t));
-      for (let k = 0; k < 12; k++) {
-        const a = (k / 12) * Math.PI * 2 + t * 0.4;
-        ctx.fillStyle = k % 2 === 0 ? '#f472b6' : '#38bdf8';
+    // 2. Upgraded Additive Hit Bursts (Break / Touch / Tap — zero shadowBlur)
+    if (eff.judgment !== 'Miss') {
+      if (eff.is_break && eff.age < 0.4) {
+        const bt = eff.age / 0.4;
+        const ease = 1 - (1 - bt) * (1 - bt);
+        const fade = 1 - bt;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.globalCompositeOperation = 'lighter';
+
+        // Warm-white center flash (first 140ms)
+        if (bt < 0.35) {
+          const ft = 1 - bt / 0.35;
+          ctx.fillStyle = `rgba(255, 250, 220, ${(ft * 0.72).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, R * (0.05 + (1 - ft) * 0.14) * noteScale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Dual concentric golden-orange shockwaves
+        const rOuter = R * (0.08 + ease * 0.26) * noteScale;
+        const rInner = R * (0.05 + ease * 0.19) * noteScale;
+        ctx.strokeStyle = `rgba(255, 175, 45, ${(fade * 0.92).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2, fade * 8.5);
         ctx.beginPath();
-        ctx.arc(px + Math.cos(a) * fwR, py + Math.sin(a) * fwR, pr, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 248, 200, ${(fade * 0.85).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.5, fade * 4.5);
+        ctx.beginPath();
+        ctx.arc(0, 0, rInner, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 12 sharp starburst rays
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(1.5, fade * 3.4);
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2 + bt * 0.28;
+          const r0 = rInner * (k % 2 === 0 ? 0.65 : 0.82);
+          const r1 = rOuter * (k % 2 === 0 ? 1.28 : 1.05);
+          ctx.strokeStyle =
+            k % 2 === 0
+              ? `rgba(255, 245, 190, ${(fade * 0.9).toFixed(3)})`
+              : `rgba(255, 145, 40, ${(fade * 0.82).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+          ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      } else if (eff.is_touch && eff.age < 0.34) {
+        // 20-frame (0.33s) diamond-rotated bloom + 4 diagonal sparkle chevrons along ±45°, ±135°
+        const tt = eff.age / 0.34;
+        const ease = 1 - (1 - tt) * (1 - tt);
+        const fade = 1 - tt;
+        const halfDiag = R * (0.09 + ease * 0.19) * noteScale;
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.globalCompositeOperation = 'lighter';
+
+        // Diamond bloom ring
+        ctx.save();
+        ctx.rotate(Math.PI / 4);
+        ctx.strokeStyle = `rgba(${burstRgb}, ${(fade * 0.88).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2, fade * 5.2);
+        ctx.strokeRect(-halfDiag * 0.72, -halfDiag * 0.72, halfDiag * 1.44, halfDiag * 1.44);
+        ctx.restore();
+
+        // 4 diagonal sparkle chevrons matching Touch petal axes
+        const chevArm = Math.max(5, R * 0.045 * noteScale * (1 - tt * 0.3));
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(1.8, fade * 3.4);
+        ctx.strokeStyle = `rgba(255, 250, 225, ${(fade * 0.9).toFixed(3)})`;
+        for (let k = 0; k < 4; k++) {
+          ctx.save();
+          ctx.rotate((k * Math.PI) / 2 + Math.PI / 4);
+          ctx.beginPath();
+          ctx.moveTo(-chevArm, -halfDiag + chevArm);
+          ctx.lineTo(0, -halfDiag);
+          ctx.lineTo(chevArm, -halfDiag + chevArm);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.restore();
+      } else if (eff.age < 0.25) {
+        // Normal Tap / Star / Hold hit: crisp shockwave + 8 radial spark streaks
+        const nt = eff.age / 0.25;
+        const ease = 1 - (1 - nt) * (1 - nt);
+        const fade = 1 - nt;
+        const burstR = R * (0.06 + ease * 0.18) * noteScale;
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.globalCompositeOperation = 'lighter';
+
+        ctx.strokeStyle = `rgba(${burstRgb}, ${(fade * 0.92).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2, fade * 5.2);
+        ctx.beginPath();
+        ctx.arc(0, 0, burstR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(1.5, fade * 2.8);
+        ctx.strokeStyle = `rgba(255, 250, 225, ${(fade * 0.85).toFixed(3)})`;
+        const r0 = burstR * 0.72;
+        const r1 = burstR * 1.24;
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + 0.2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+          ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+          ctx.stroke();
+        }
+
+        ctx.restore();
       }
     }
+
+    // 3. Judgment Sprite, Break Score Sprite & Fast/Late Indicator
+    ctx.save();
+    ctx.globalAlpha = alpha;
 
     const pull = Math.hypot(eff.x, eff.y) > 0.7 ? 0.78 : 1.0;
     const tx = cx + eff.x * R * pull;
     const ty = cy + eff.y * R * pull - t * R * 0.04;
 
     const jImg = this.skin.get(judgeKey);
-    const jW = R * (eff.is_break ? 0.40 : 0.35) * noteScale * popScale;
+    const jW = R * (eff.is_break ? 0.4 : 0.35) * noteScale * popScale;
     const jH = jW * (82 / 223);
     if (jImg) {
       ctx.drawImage(jImg, tx - jW * 0.5, ty - jH * 0.5, jW, jH);
@@ -1715,6 +2637,6 @@ export class MaiRenderer {
       }
     }
 
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 }

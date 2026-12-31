@@ -1,5 +1,6 @@
 use crate::geometry::{
-    button_pos, button_sector_at, hit_test_inner_sensors, Point2, SlideHitArea, SlidePath,
+    button_pos, button_sector_at, hit_test_inner_sensors, sensor_pos, Point2, SlideHitArea,
+    SlidePath, SENSOR_COUNT, WIFI_SLIDE_CONST,
 };
 use crate::scoring::{
     judge_slide, judge_tap, judge_touch, FastLate, Judgment, ScoreSnapshot, ScoreTracker,
@@ -9,7 +10,21 @@ use crate::scoring::{
 use crate::simai::{parse_maidata, parse_simai_chart, ChartNote, NoteKind, ParsedChart, SimaiSong};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::FRAC_PI_2;
-use std::f64::consts::TAU as TAU_F64;
+
+/// Official MajdataPlay ring approach constants (`GamePlayManager.cs`, `NoteLoader.cs`, `TapDrop.cs`).
+pub const NOTE_APPEAR_RATE: f64 = 0.265;
+pub const R_INNER: f64 = 1.225 / 4.8; // 0.2552083333
+pub const RING_TOTAL_DIST: f64 = 4.8 + (1.0 - NOTE_APPEAR_RATE * 1.225) / NOTE_APPEAR_RATE; // 7.3485849057
+pub const RING_SCALE_DIST: f64 = 1.225 + (1.0 - NOTE_APPEAR_RATE * 1.225) / NOTE_APPEAR_RATE; // 3.7735849057
+pub const RING_MOVE_DIST: f64 = 4.8 - 1.225; // 3.575
+pub const RING_SCALE_FRAC: f64 = RING_SCALE_DIST / RING_TOTAL_DIST; // 0.513511777
+pub const RING_MOVE_FRAC: f64 = RING_MOVE_DIST / RING_TOTAL_DIST; // 0.486488223
+
+/// Official MajdataPlay ring note speed in Unity units/sec on judgment ring radius `4.8`.
+pub fn maj_note_speed(tap_speed: f64) -> f64 {
+    let s = tap_speed.clamp(1.0, 15.0);
+    107.25 / (71.418_449_1 * (s + 0.9975).powf(-0.985_558_604))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SoundEvent {
@@ -78,14 +93,16 @@ impl Default for EngineSettings {
 }
 
 impl EngineSettings {
-    /// Official SDGB_160 approach duration in seconds for ring notes (Tap/Hold/Star).
-    /// First 25% is in-place spawn growth at r = 0.25 (`120/480`); remaining 75% is linear travel to r = 1.0.
+    /// Official MajdataPlay / maimai DX approach duration in seconds for ring notes (Tap/Hold/Star):
+    /// `RING_TOTAL_DIST / maj_note_speed(s)`.
+    /// First `51.351%` (`RING_SCALE_FRAC`) is in-place scale growth `0 -> 1` at `R_INNER (0.2552)`;
+    /// remaining `48.649%` (`RING_MOVE_FRAC`) is linear travel `R_INNER -> 1.0`.
     pub fn ring_approach_sec(&self) -> f64 {
         let s = self.note_speed.clamp(1.0, 15.0);
         if s >= 14.5 {
             0.12
         } else {
-            (4.8 / s).clamp(0.12, 4.8)
+            (RING_TOTAL_DIST / maj_note_speed(s)).clamp(0.12, 4.8)
         }
     }
 
@@ -101,132 +118,148 @@ impl EngineSettings {
     }
 }
 
-/// Official Sinmai per-lane slide state (`_hitIndex`, `_hitIn`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SlideLaneProgress {
-    hit_index: usize,
-    hit_in: bool,
+/// Official MajdataPlay per-zone touch latch (`SlideArea.cs`, `Policy = OR`):
+/// tracks per-sensor press (`on_mask`) and release-after-press (`off_mask`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ZoneState {
+    on_mask: u64,
+    off_mask: u64,
 }
 
-impl SlideLaneProgress {
-    const fn new() -> Self {
-        Self {
-            hit_index: 0,
-            hit_in: false,
-        }
+impl ZoneState {
+    #[inline]
+    fn check(&mut self, area_mask: u64, frame_sensor_mask: u64) {
+        let active = area_mask & frame_sensor_mask;
+        self.on_mask |= active;
+        let released = self.on_mask & !frame_sensor_mask;
+        self.off_mask |= released;
     }
 
-    fn is_complete(self, areas: &[SlideHitArea]) -> bool {
-        let n = areas.len();
-        n == 0 || (self.hit_index + 1 >= n && self.hit_in)
+    #[inline]
+    fn is_on(self) -> bool {
+        self.on_mask != 0
     }
 
-    fn cleared_u(self, areas: &[SlideHitArea]) -> f32 {
-        let n = areas.len();
-        if n == 0 {
-            return 1.0;
-        }
-        if self.hit_index >= n {
-            return 1.0;
-        }
-        if self.hit_in {
-            if self.hit_index + 1 >= n {
-                1.0
-            } else {
-                areas[self.hit_index].push_u
-            }
-        } else if self.hit_index == 0 {
-            0.0
+    #[inline]
+    fn is_finished(self, is_last: bool) -> bool {
+        if is_last {
+            self.on_mask != 0
         } else {
-            areas[self.hit_index - 1].release_u
+            (self.on_mask & self.off_mask) != 0
         }
     }
 }
 
-/// Advances a single official Sinmai slide lane (`_hitIndex`, `_hitIn`) against a chronological
-/// ITO sensor bitmask (`A1..A8`, `B1..B8`, `C`).
-/// Implements official SDGB_160 progression + skip-zone + anti-cheese guards:
-/// - `N <= 3` short slides: cannot skip penultimate zone (`N - 2`) directly to final zone (`N - 1`).
-/// - `GrandV` (`areas[k].no_skip == true`): cannot skip protected zone before vertex.
-/// - Last zone completion triggers immediately upon entering `areas[N - 1]`.
-fn advance_slide_lane(
-    lane: &mut SlideLaneProgress,
+/// Official MajdataPlay per-segment / per-lane slide sub-queue (`SlideDrop.cs` / `ConnectSlide`).
+#[derive(Debug, Clone, PartialEq)]
+struct SlideSegmentProgress {
+    cursor: usize,
+    zones: Vec<ZoneState>,
+    cleared_u: f32,
+    checkable: bool,
+    force_finished: bool,
+}
+
+impl SlideSegmentProgress {
+    fn new(zone_count: usize, checkable: bool) -> Self {
+        Self {
+            cursor: 0,
+            zones: vec![ZoneState::default(); zone_count],
+            cleared_u: 0.0,
+            checkable,
+            force_finished: false,
+        }
+    }
+
+    #[inline]
+    fn remaining(&self, zone_count: usize) -> usize {
+        if self.force_finished {
+            0
+        } else {
+            zone_count.saturating_sub(self.cursor)
+        }
+    }
+
+    #[inline]
+    fn is_finished(&self, zone_count: usize) -> bool {
+        self.remaining(zone_count) == 0
+    }
+
+    #[inline]
+    fn is_pending_finish(&self, zone_count: usize) -> bool {
+        self.remaining(zone_count) == 1
+    }
+
+    #[inline]
+    fn force_finish(&mut self, zone_count: usize) {
+        self.force_finished = true;
+        self.cursor = zone_count;
+        self.cleared_u = 1.0;
+    }
+}
+
+/// Advances a single official MajdataPlay `SlideArea` sub-queue against a chronological
+/// ITO sensor bitmask (`SlideDrop.SensorCheck`):
+/// - Checks `first = queue[0]` and, if `queue.len() >= 2 && (!first.no_skip || first.on)`, checks `second = queue[1]`.
+/// - Returns `(advanced_any, touched_any)`.
+fn advance_segment_queue(
+    seg: &mut SlideSegmentProgress,
     areas: &[SlideHitArea],
     sensor_mask: u64,
-) -> bool {
+) -> (bool, bool) {
     let n = areas.len();
-    if n == 0 {
-        return true;
+    if n == 0 || seg.is_finished(n) {
+        return (false, false);
     }
 
-    // Bounded loop prevents infinite iteration while supporting simultaneous multi-sensor contact
+    let mut advanced = false;
+    let mut touched = false;
+
     for _ in 0..=n {
-        let idx = lane.hit_index;
-        if idx >= n {
-            return true;
-        }
-        if lane.hit_in && idx + 1 == n {
-            return true;
-        }
-
-        let on_curr = (sensor_mask & areas[idx].sensor_mask) != 0;
-
-        if !lane.hit_in {
-            if on_curr {
-                lane.hit_in = true;
-                if idx + 1 == n {
-                    return true;
-                }
-                continue;
-            }
-            // Official 1-zone skip when not yet inside `areas[idx]`:
-            // can jump directly to `areas[idx + 1]` unless `areas[idx]` is protected!
-            if idx + 1 < n && (sensor_mask & areas[idx + 1].sensor_mask) != 0 {
-                let short_penultimate_block = n <= 3 && idx == n - 2;
-                let protected_block = areas[idx].no_skip;
-                if !short_penultimate_block && !protected_block {
-                    lane.hit_index = idx + 1;
-                    lane.hit_in = true;
-                    if lane.hit_index + 1 == n {
-                        return true;
-                    }
-                    continue;
-                }
-            }
-            break;
-        } else {
-            // Currently inside `areas[idx]` (`hit_in == true`)
-            // 1. Direct advance into `areas[idx + 1]`
-            if idx + 1 < n && (sensor_mask & areas[idx + 1].sensor_mask) != 0 {
-                lane.hit_index = idx + 1;
-                if lane.hit_index + 1 == n {
-                    return true;
-                }
-                continue;
-            }
-            // 2. Official 1-zone skip from `areas[idx]` to `areas[idx + 2]` (skipping `areas[idx + 1]`)
-            if idx + 2 < n && (sensor_mask & areas[idx + 2].sensor_mask) != 0 {
-                let short_penultimate_block = n <= 3 && (idx + 1) == n - 2;
-                let protected_block = areas[idx + 1].no_skip;
-                if !short_penultimate_block && !protected_block {
-                    lane.hit_index = idx + 2;
-                    if lane.hit_index + 1 == n {
-                        return true;
-                    }
-                    continue;
-                }
-            }
-            // 3. Releasing `areas[idx]` advances pointer to `idx + 1` with `hit_in = false`
-            if !on_curr && idx + 1 < n {
-                lane.hit_index = idx + 1;
-                lane.hit_in = false;
-                continue;
-            }
+        if seg.cursor >= n {
             break;
         }
+        let i0 = seg.cursor;
+        seg.zones[i0].check(areas[i0].sensor_mask, sensor_mask);
+        let first_on = seg.zones[i0].is_on();
+        let first_fin = seg.zones[i0].is_finished(areas[i0].is_last);
+        if first_on {
+            touched = true;
+        }
+
+        if i0 + 1 < n && (!areas[i0].no_skip || first_on) {
+            let i1 = i0 + 1;
+            seg.zones[i1].check(areas[i1].sensor_mask, sensor_mask);
+            let second_on = seg.zones[i1].is_on();
+            let second_fin = seg.zones[i1].is_finished(areas[i1].is_last);
+            if second_on {
+                touched = true;
+            }
+            if second_fin {
+                seg.cleared_u = seg.cleared_u.max(areas[i1].release_u);
+                seg.cursor = i0 + 2;
+                advanced = true;
+                continue;
+            } else if second_on {
+                seg.cleared_u = seg.cleared_u.max(areas[i1].push_u);
+                seg.cursor = i0 + 1;
+                advanced = true;
+                continue;
+            }
+        }
+
+        if first_fin {
+            seg.cleared_u = seg.cleared_u.max(areas[i0].release_u);
+            seg.cursor = i0 + 1;
+            advanced = true;
+            continue;
+        } else if first_on {
+            seg.cleared_u = seg.cleared_u.max(areas[i0].push_u);
+        }
+        break;
     }
 
-    lane.is_complete(areas)
+    (advanced, touched)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,10 +274,10 @@ enum NoteRuntime {
         missed_head: bool,
     },
     ActiveSlide {
-        /// Standard / chain slide sensor lane progress
-        lane: SlideLaneProgress,
+        /// Per-segment sub-queues for standard & chained (`ConnectSlide`) slides
+        segments: Vec<SlideSegmentProgress>,
         /// Official 3 independent lanes for WiFi (`w`) slides
-        wifi_lanes: Option<[SlideLaneProgress; 3]>,
+        wifi_lanes: Option<[SlideSegmentProgress; 3]>,
         /// Whether slide swipe SE has already played on first contact
         se_fired: bool,
     },
@@ -253,6 +286,29 @@ enum NoteRuntime {
         fl: FastLate,
         judged_at: f64,
     },
+}
+
+#[derive(Debug, Clone, Default)]
+struct TouchGroupRuntime {
+    member_count: u16,
+    hit_count: u16,
+    judge_result: Option<(Judgment, FastLate)>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TouchHoldGroupRuntime {
+    active_members: u16,
+    triggered_members: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TouchReserveHint {
+    pub sensor: u8,
+    pub x: f32,
+    pub y: f32,
+    pub is_each: bool,
+    pub is_hold: bool,
+    pub count: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +322,9 @@ pub struct JudgeEffect {
     pub break_score: u32,
     pub button: Option<u8>,
     pub has_fireworks: bool,
+    pub is_slide: bool,
+    pub slide_angle: f32,
+    pub is_touch: bool,
     pub age: f32,
 }
 
@@ -320,6 +379,7 @@ pub struct FrameSnapshot {
     pub notes: Vec<RenderNote>,
     pub effects: Vec<JudgeEffect>,
     pub sounds: Vec<SoundEvent>,
+    pub touch_reserves: Vec<TouchReserveHint>,
 }
 
 pub struct GameEngine {
@@ -329,6 +389,8 @@ pub struct GameEngine {
     pub settings: EngineSettings,
     states: Vec<NoteRuntime>,
     answer_fired: Vec<bool>,
+    touch_groups: Vec<TouchGroupRuntime>,
+    touch_hold_groups: Vec<TouchHoldGroupRuntime>,
     pub score: ScoreTracker,
     effects: Vec<JudgeEffect>,
     prev_mask: u64,
@@ -356,6 +418,8 @@ impl GameEngine {
             settings: EngineSettings::default(),
             states: Vec::new(),
             answer_fired: Vec::new(),
+            touch_groups: Vec::new(),
+            touch_hold_groups: Vec::new(),
             effects: Vec::new(),
             prev_mask: 0,
             curr_mask: 0,
@@ -452,6 +516,36 @@ impl GameEngine {
         out
     }
 
+    fn rebuild_touch_group_runtime(&mut self) {
+        let max_tg = self
+            .chart
+            .notes
+            .iter()
+            .filter_map(|n| n.touch_group_id)
+            .max()
+            .map(|id| id as usize + 1)
+            .unwrap_or(0);
+        let mut tgs = vec![TouchGroupRuntime::default(); max_tg];
+        for (i, n) in self.chart.notes.iter().enumerate() {
+            if matches!(self.states[i], NoteRuntime::Pending) {
+                if let Some(gid) = n.touch_group_id {
+                    tgs[gid as usize].member_count += 1;
+                }
+            }
+        }
+        self.touch_groups = tgs;
+
+        let max_hg = self
+            .chart
+            .notes
+            .iter()
+            .filter_map(|n| n.touch_hold_group_id)
+            .max()
+            .map(|id| id as usize + 1)
+            .unwrap_or(0);
+        self.touch_hold_groups = vec![TouchHoldGroupRuntime::default(); max_hg];
+    }
+
     fn set_chart(&mut self, chart: ParsedChart) {
         let n = chart.notes.len();
         self.score = ScoreTracker::from_notes(&chart.notes);
@@ -462,6 +556,7 @@ impl GameEngine {
         self.curr_mask = 0;
         self.last_time = 0.0;
         self.chart = chart;
+        self.rebuild_touch_group_runtime();
     }
 
     /// Resets playback cleanly to `time_sec` (for Restart, Seek bar, or A-B Loop).
@@ -491,6 +586,7 @@ impl GameEngine {
             }
         }
         self.score = ScoreTracker::from_notes(&remaining_notes);
+        self.rebuild_touch_group_runtime();
     }
 
     /// Advances simulation by one frame with legacy `[x, y, ...]` touch coordinates.
@@ -678,6 +774,7 @@ impl GameEngine {
         self.last_time = song_time;
 
         let render_notes = self.build_render_notes(visual_time);
+        let touch_reserves = self.build_touch_reserves(visual_time);
 
         let finished = self.score.judged_notes >= self.score.total_notes
             && visual_time >= self.chart.duration - 1.5;
@@ -693,6 +790,7 @@ impl GameEngine {
             notes: render_notes,
             effects: self.effects.clone(),
             sounds,
+            touch_reserves,
         }
     }
 
@@ -746,20 +844,7 @@ impl GameEngine {
                             } else {
                                 SoundEvent::Slide
                             });
-                            let is_wifi = note
-                                .slide_path
-                                .as_ref()
-                                .and_then(|p| p.wifi_hit_lanes.as_ref())
-                                .is_some();
-                            self.states[i] = NoteRuntime::ActiveSlide {
-                                lane: SlideLaneProgress::new(),
-                                wifi_lanes: if is_wifi {
-                                    Some([SlideLaneProgress::new(); 3])
-                                } else {
-                                    None
-                                },
-                                se_fired: true,
-                            };
+                            self.states[i] = make_active_slide(&note, true);
                         }
                     }
                 },
@@ -779,7 +864,9 @@ impl GameEngine {
                     }
                 }
                 NoteRuntime::ActiveSlide {
-                    lane, wifi_lanes, ..
+                    segments,
+                    wifi_lanes,
+                    ..
                 } => {
                     let slide_start = note.time + note.slide_delay;
                     let slide_end = slide_start + note.slide_duration;
@@ -789,20 +876,24 @@ impl GameEngine {
                             (wifi_lanes.as_mut(), path.wifi_hit_lanes.as_ref())
                         {
                             for k in 0..3 {
-                                let n = w_areas[k].len().max(1);
-                                let idx = ((u as f64 * n as f64).floor() as usize).min(n - 1);
-                                w_lanes[k] = SlideLaneProgress {
-                                    hit_index: idx,
-                                    hit_in: true,
+                                let n = w_areas[k].len();
+                                let idx = if u >= 1.0 {
+                                    n
+                                } else {
+                                    ((u * n as f32).floor() as usize).min(n.saturating_sub(1))
                                 };
+                                w_lanes[k].cursor = idx;
+                                w_lanes[k].cleared_u = u;
                             }
                         } else {
-                            let n = path.hit_areas.len().max(1);
-                            let idx = ((u as f64 * n as f64).floor() as usize).min(n - 1);
-                            *lane = SlideLaneProgress {
-                                hit_index: idx,
-                                hit_in: true,
-                            };
+                            for (seg, spec) in segments.iter_mut().zip(path.segment_specs.iter()) {
+                                let span = (spec.seg_end_u - spec.seg_start_u).max(1e-5);
+                                let local_u = ((u - spec.seg_start_u) / span).clamp(0.0, 1.0);
+                                seg.cleared_u = local_u;
+                                if u >= spec.seg_end_u {
+                                    seg.cursor = spec.areas.len();
+                                }
+                            }
                         }
                     }
                     if now >= slide_end {
@@ -877,7 +968,8 @@ impl GameEngine {
         //    Touch/TouchHold note per sensor per frame (earliest in time first) so jacks are never
         //    double-eaten and resting fingers never accidentally auto-trigger subsequent Touch notes!
         let mut consumed_touch_sensors: u64 = 0;
-        for i in 0..self.chart.notes.len() {
+        let len = self.chart.notes.len();
+        for i in 0..len {
             if !matches!(self.states[i], NoteRuntime::Pending) {
                 continue;
             }
@@ -899,6 +991,14 @@ impl GameEngine {
                 let note_cloned = note.clone();
                 if let Some((j, fl)) = judge_touch(delta) {
                     consumed_touch_sensors |= sensor_bit;
+                    if let Some(gid) = note_cloned.touch_group_id {
+                        if let Some(g) = self.touch_groups.get_mut(gid as usize) {
+                            if (g.hit_count as usize) * 2 <= (g.member_count as usize) {
+                                g.judge_result = Some((j, fl));
+                            }
+                            g.hit_count += 1;
+                        }
+                    }
                     if note_cloned.kind == NoteKind::TouchHold && note_cloned.hold_duration > 0.05 {
                         emit_hit_sound(&note_cloned, j, sounds);
                         self.states[i] = NoteRuntime::ActiveHold {
@@ -916,29 +1016,86 @@ impl GameEngine {
             }
         }
 
+        // 2b. Official `TouchGroup` >50% auto-judge pass (`TouchDrop.cs` / `TouchHoldDrop.cs`):
+        //     Once strictly > 50% of notes in a connected simultaneous Touch/TouchHold group are hit
+        //     (non-Miss), automatically judge all remaining pending notes in that group with the
+        //     group's judgment & Fast/Late (TouchHold enters `ActiveHold` cleanly)!
+        if !self.touch_groups.is_empty() {
+            for i in 0..len {
+                if !matches!(self.states[i], NoteRuntime::Pending) {
+                    continue;
+                }
+                let note = &self.chart.notes[i];
+                if !matches!(note.kind, NoteKind::Touch | NoteKind::TouchHold) {
+                    continue;
+                }
+                if now - note.time > TOUCH_GOOD_WINDOW {
+                    continue;
+                }
+                let Some(gid) = note.touch_group_id else {
+                    continue;
+                };
+                let Some(g) = self.touch_groups.get(gid as usize) else {
+                    continue;
+                };
+                if g.member_count > 0 && (g.hit_count as usize) * 2 > (g.member_count as usize) {
+                    if let Some((j, fl)) = g.judge_result {
+                        let note_cloned = note.clone();
+                        if note_cloned.kind == NoteKind::TouchHold
+                            && note_cloned.hold_duration > 0.05
+                        {
+                            emit_hit_sound(&note_cloned, j, sounds);
+                            self.states[i] = NoteRuntime::ActiveHold {
+                                head_judgment: j,
+                                head_fl: fl,
+                                release_time: 0.0,
+                                is_currently_held: true,
+                                ever_held: true,
+                                missed_head: false,
+                            };
+                        } else {
+                            self.finalize_note(i, &note_cloned, j, fl, now, sounds);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Recompute `TouchHoldGroup` >50% active body holding counts for this frame
+        if !self.touch_hold_groups.is_empty() {
+            for hg in &mut self.touch_hold_groups {
+                hg.active_members = 0;
+                hg.triggered_members = 0;
+            }
+            for i in 0..len {
+                if self.chart.notes[i].kind == NoteKind::TouchHold
+                    && matches!(self.states[i], NoteRuntime::ActiveHold { .. })
+                {
+                    if let Some(hgid) = self.chart.notes[i].touch_hold_group_id {
+                        if let Some(hg) = self.touch_hold_groups.get_mut(hgid as usize) {
+                            hg.active_members += 1;
+                            let on = self.chart.notes[i]
+                                .touch_zone
+                                .map(|z| (curr_mask & (1u64 << z.sensor)) != 0)
+                                .unwrap_or(false);
+                            if on {
+                                hg.triggered_members += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Activate armed Slides (official -50ms arming window prevents adjacent notes
         //    from prematurely eating slide zones before the star head arrives!),
         //    then advance active Holds/Slides and expire missed notes.
-        let len = self.chart.notes.len();
         for i in 0..len {
             if self.chart.notes[i].kind == NoteKind::Slide
                 && matches!(self.states[i], NoteRuntime::Pending)
                 && now >= self.chart.notes[i].time - 0.05
             {
-                let is_wifi = self.chart.notes[i]
-                    .slide_path
-                    .as_ref()
-                    .and_then(|p| p.wifi_hit_lanes.as_ref())
-                    .is_some();
-                self.states[i] = NoteRuntime::ActiveSlide {
-                    lane: SlideLaneProgress::new(),
-                    wifi_lanes: if is_wifi {
-                        Some([SlideLaneProgress::new(); 3])
-                    } else {
-                        None
-                    },
-                    se_fired: false,
-                };
+                self.states[i] = make_active_slide(&self.chart.notes[i], false);
             }
         }
         for i in 0..len {
@@ -1057,10 +1214,22 @@ impl GameEngine {
                     let hold_end = note.time + note.hold_duration;
                     let pressed = match note.kind {
                         NoteKind::Hold => (curr_mask & (1u64 << (33 + note.button))) != 0,
-                        NoteKind::TouchHold => note
-                            .touch_zone
-                            .map(|z| (curr_mask & (1u64 << z.sensor)) != 0)
-                            .unwrap_or(false),
+                        NoteKind::TouchHold => {
+                            let sensor_on = note
+                                .touch_zone
+                                .map(|z| (curr_mask & (1u64 << z.sensor)) != 0)
+                                .unwrap_or(false);
+                            let group_held = note
+                                .touch_hold_group_id
+                                .and_then(|hgid| self.touch_hold_groups.get(hgid as usize))
+                                .map(|hg| {
+                                    hg.active_members > 0
+                                        && (hg.triggered_members as usize) * 2
+                                            > (hg.active_members as usize)
+                                })
+                                .unwrap_or(false);
+                            sensor_on || group_held
+                        }
                         _ => false,
                     };
                     if pressed && !*ever_held {
@@ -1138,7 +1307,7 @@ impl GameEngine {
                     }
                 }
                 NoteRuntime::ActiveSlide {
-                    lane,
+                    segments,
                     wifi_lanes,
                     se_fired,
                 } => {
@@ -1152,15 +1321,16 @@ impl GameEngine {
                         if let (Some(w_lanes), Some(w_areas)) =
                             (wifi_lanes.as_mut(), path.wifi_hit_lanes.as_ref())
                         {
-                            // Official SDGB_160 WiFi (`SlideFan`): 3 independent simultaneous lanes!
+                            // Official MajdataPlay WiFi (`WifiDrop`): 3 independent simultaneous lanes!
                             for &sm in slide_sweep_masks {
                                 let mut all_done = true;
                                 for k in 0..3 {
-                                    let done = advance_slide_lane(&mut w_lanes[k], &w_areas[k], sm);
-                                    if w_lanes[k].hit_in || w_lanes[k].hit_index > 0 {
+                                    let (_, touched) =
+                                        advance_segment_queue(&mut w_lanes[k], &w_areas[k], sm);
+                                    if touched {
                                         any_contact = true;
                                     }
-                                    if !done {
+                                    if !w_lanes[k].is_finished(w_areas[k].len()) {
                                         all_done = false;
                                     }
                                 }
@@ -1170,13 +1340,44 @@ impl GameEngine {
                                 }
                             }
                         } else {
-                            // Standard & chained slides: exact ordered ITO sensor HitAreas
+                            // Full `ConnectSlide` chained-segment sub-queue state machine (`SlideDrop.cs`):
+                            // segment `k+1` is ONLY checkable when segment `k` is finished OR pending finish (`remaining <= 1`)!
+                            let seg_count = path.segment_specs.len();
                             for &sm in slide_sweep_masks {
-                                let done = advance_slide_lane(lane, &path.hit_areas, sm);
-                                if lane.hit_in || lane.hit_index > 0 {
-                                    any_contact = true;
+                                for k in 0..seg_count {
+                                    if k > 0 && !segments[k].checkable {
+                                        let p_len = path.segment_specs[k - 1].areas.len();
+                                        if segments[k - 1].is_finished(p_len)
+                                            || segments[k - 1].is_pending_finish(p_len)
+                                        {
+                                            segments[k].checkable = true;
+                                        }
+                                    }
+                                    let cur_len = path.segment_specs[k].areas.len();
+                                    if !segments[k].checkable || segments[k].is_finished(cur_len) {
+                                        continue;
+                                    }
+                                    let (_, touched) = advance_segment_queue(
+                                        &mut segments[k],
+                                        &path.segment_specs[k].areas,
+                                        sm,
+                                    );
+                                    if k == 0 && touched {
+                                        any_contact = true;
+                                    }
+                                    if k > 0 && segments[k].cursor > 0 {
+                                        // Child advanced -> force-finish all parent segments!
+                                        for p in 0..k {
+                                            let p_len = path.segment_specs[p].areas.len();
+                                            segments[p].force_finish(p_len);
+                                        }
+                                    }
                                 }
-                                if done {
+                                if seg_count > 0
+                                    && segments[seg_count - 1].is_finished(
+                                        path.segment_specs[seg_count - 1].areas.len(),
+                                    )
+                                {
                                     completed = true;
                                     break;
                                 }
@@ -1192,9 +1393,7 @@ impl GameEngine {
                             });
                         }
 
-                        let last_wait =
-                            note.slide_duration * (path.last_zone_fraction as f64);
-                        let t0 = slide_end - last_wait;
+                        let (last_wait, t0) = compute_slide_judge_timing(&note, path);
 
                         if completed {
                             let delta_from_t0 = now - t0;
@@ -1204,16 +1403,30 @@ impl GameEngine {
                             continue;
                         }
 
-                        // Official timeout: `now > t0 + 36f + last_wait` (= `slide_end + 36f`)
+                        // Official `TooLateJudge` at `slide_end + 36f`:
+                        // If final segment (or all WiFi lanes) have `remaining <= 1`, award LateGood!
                         if now > slide_end + SLIDE_GOOD_WINDOW {
-                            self.finalize_note(
-                                i,
-                                &note,
-                                Judgment::Miss,
-                                FastLate::Late,
-                                now,
-                                sounds,
-                            );
+                            let pending_finish = if let (Some(w_lanes), Some(w_areas)) =
+                                (wifi_lanes.as_ref(), path.wifi_hit_lanes.as_ref())
+                            {
+                                (0..3).all(|k| w_lanes[k].remaining(w_areas[k].len()) <= 1)
+                            } else if let (Some(last_seg), Some(last_spec)) =
+                                (segments.last(), path.segment_specs.last())
+                            {
+                                last_seg.remaining(last_spec.areas.len()) == 1
+                            } else {
+                                false
+                            };
+                            let (j, fl) = if pending_finish {
+                                if note.is_ex {
+                                    (Judgment::CriticalPerfect, FastLate::Exact)
+                                } else {
+                                    (Judgment::Good, FastLate::Late)
+                                }
+                            } else {
+                                (Judgment::Miss, FastLate::Late)
+                            };
+                            self.finalize_note(i, &note, j, fl, now, sounds);
                         }
                     } else if now > slide_end + SLIDE_GOOD_WINDOW {
                         self.finalize_note(
@@ -1248,17 +1461,24 @@ impl GameEngine {
         self.score.record(note, j, fl);
         emit_hit_sound(note, j, sounds);
 
-        let pos = match note.kind {
-            NoteKind::Tap | NoteKind::Hold => button_pos(note.button),
-            NoteKind::Touch | NoteKind::TouchHold => note
-                .touch_zone
-                .map(|z| z.pos())
-                .unwrap_or(Point2::new(0.0, 0.0)),
-            NoteKind::Slide => note
-                .slide_path
-                .as_ref()
-                .and_then(|p| p.points.last().copied())
-                .unwrap_or_else(|| button_pos(note.button)),
+        let (pos, is_slide, slide_angle, is_touch) = match note.kind {
+            NoteKind::Tap | NoteKind::Hold => (button_pos(note.button), false, 0.0, false),
+            NoteKind::Touch | NoteKind::TouchHold => (
+                note.touch_zone
+                    .map(|z| z.pos())
+                    .unwrap_or(Point2::new(0.0, 0.0)),
+                false,
+                0.0,
+                true,
+            ),
+            NoteKind::Slide => {
+                let (end_pos, end_angle) = note
+                    .slide_path
+                    .as_ref()
+                    .map(|p| p.sample_at(1.0))
+                    .unwrap_or_else(|| (button_pos(note.button), 0.0));
+                (end_pos, true, end_angle, false)
+            }
         };
 
         let button_opt = match note.kind {
@@ -1281,8 +1501,68 @@ impl GameEngine {
             },
             button: button_opt,
             has_fireworks: note.has_fireworks && j != Judgment::Miss,
+            is_slide,
+            slide_angle,
+            is_touch,
             age: 0.0,
         });
+    }
+
+    /// Builds `FrameSnapshot.touch_reserves` (`TouchReserve` / `TouchBorder` preview queue):
+    /// emits a `TouchReserveHint` whenever a sensor has a currently visible/active Touch/TouchHold
+    /// AND 1+ additional pending Touch/TouchHold notes queued on that same sensor within `touch_app * 2.5`.
+    fn build_touch_reserves(&self, now: f64) -> Vec<TouchReserveHint> {
+        let touch_app = self.settings.touch_approach_sec();
+        let lookahead_end = now + touch_app * 2.5;
+
+        let mut front_visible = [false; SENSOR_COUNT];
+        let mut next_info: [Option<(bool, bool)>; SENSOR_COUNT] = [None; SENSOR_COUNT];
+        let mut queued_count = [0u8; SENSOR_COUNT];
+
+        for (i, note) in self.chart.notes.iter().enumerate() {
+            if !matches!(note.kind, NoteKind::Touch | NoteKind::TouchHold) {
+                continue;
+            }
+            if matches!(self.states[i], NoteRuntime::Judged { .. }) {
+                continue;
+            }
+            let s = match note.touch_zone {
+                Some(z) if (z.sensor as usize) < SENSOR_COUNT => z.sensor as usize,
+                _ => continue,
+            };
+
+            if !front_visible[s] {
+                let is_active = matches!(self.states[i], NoteRuntime::ActiveHold { .. });
+                let is_visible = note.time - now <= touch_app
+                    && now <= note.time + note.hold_duration + TOUCH_GOOD_WINDOW;
+                if is_active || is_visible {
+                    front_visible[s] = true;
+                }
+            } else if note.time <= lookahead_end {
+                if next_info[s].is_none() {
+                    next_info[s] = Some((note.is_each, note.kind == NoteKind::TouchHold));
+                }
+                queued_count[s] = queued_count[s].saturating_add(1);
+            }
+        }
+
+        let mut reserves = Vec::new();
+        for s in 0..SENSOR_COUNT {
+            if queued_count[s] >= 1 {
+                if let Some((is_each, is_hold)) = next_info[s] {
+                    let pos = sensor_pos(s as u8);
+                    reserves.push(TouchReserveHint {
+                        sensor: s as u8,
+                        x: pos.x,
+                        y: pos.y,
+                        is_each,
+                        is_hold,
+                        count: queued_count[s],
+                    });
+                }
+            }
+        }
+        reserves
     }
 
     fn build_render_notes(&self, now: f64) -> Vec<RenderNote> {
@@ -1298,29 +1578,37 @@ impl GameEngine {
             match note.kind {
                 NoteKind::Tap => {
                     let progress = 1.0 - ((note.time - now) / ring_app);
-                    if !(-0.06..=1.22).contains(&progress) {
+                    if !(-0.02..=1.22).contains(&progress) {
                         continue;
                     }
                     let bp = button_pos(note.button);
-                    // Official maimai DX spawn-then-fly: hold at r=0.25 (`120/480`) while p <= 0.25,
-                    // then move linearly to r=1.0. Clamp Star Taps at r=1.0 so late stars never
-                    // fly off into the outer bezel over the growing slide guide star.
-                    let raw_move = ((progress - 0.25) / 0.75).max(0.0);
+                    // Official MajdataPlay spawn-then-fly:
+                    // Scaling phase `progress in [0, RING_SCALE_FRAC]` stays at `r = R_INNER (0.2552)`;
+                    // Running phase `progress in [RING_SCALE_FRAC, 1.0]` travels linearly to `r = 1.0`.
+                    let raw_move = ((progress - RING_SCALE_FRAC) / RING_MOVE_FRAC).max(0.0);
                     let move_p = if note.is_star {
                         raw_move.min(1.0)
                     } else {
                         raw_move
                     };
-                    let r = (0.25 + move_p * 0.75) as f32;
-                    // Official maimai DX star rotation: spin speed indicates following slide speed
-                    // (inversely proportional to `slide_duration` — fast slide = fast spin!).
+                    let r = (R_INNER + move_p * (1.0 - R_INNER)) as f32;
+                    // Official MajdataPlay `NoteLoader.UpdateStarRotateSpeed`:
+                    // `min(9.257109 * total_slide_len / total_dur, 1080.0) deg/s`; `$$` -> 440 deg/s; `$` -> 0.
                     let star_angle = if note.is_star {
-                        let spin_rps = if note.slide_duration > 0.05 {
-                            (1.0 / note.slide_duration).clamp(0.45, 3.5)
+                        let deg_per_sec =
+                            if note.slide_duration > 0.05 && note.slide_bar_weight > 0.0 {
+                                (9.257_109 * (note.slide_bar_weight as f64) / note.slide_duration)
+                                    .min(1080.0)
+                            } else if note.is_fake_rotate {
+                                440.0
+                            } else {
+                                0.0
+                            };
+                        if deg_per_sec > 0.0 {
+                            ((now - note.time) * deg_per_sec.to_radians()) as f32
                         } else {
-                            (note.bpm / 120.0).clamp(0.5, 2.5)
-                        };
-                        -((now - note.time) * spin_rps * TAU_F64) as f32
+                            0.0
+                        }
                     } else {
                         0.0
                     };
@@ -1349,7 +1637,7 @@ impl GameEngine {
                 NoteKind::Hold => {
                     let head_p = (1.0 - ((note.time - now) / ring_app)).min(1.0);
                     let tail_p = 1.0 - ((note.time + note.hold_duration - now) / ring_app);
-                    if head_p < -0.15 || tail_p > 1.25 {
+                    if head_p < -0.02 || tail_p > 1.25 {
                         continue;
                     }
                     let (is_holding, hold_ratio) = match &self.states[i] {
@@ -1363,8 +1651,8 @@ impl GameEngine {
                         _ => (false, 0.0),
                     };
                     let bp = button_pos(note.button);
-                    let move_p = ((head_p - 0.25) / 0.75).max(0.0);
-                    let r = (0.25 + move_p * 0.75) as f32;
+                    let move_p = ((head_p - RING_SCALE_FRAC) / RING_MOVE_FRAC).max(0.0);
+                    let r = (R_INNER + move_p * (1.0 - R_INNER)) as f32;
                     out.push(RenderNote {
                         id: note.id,
                         kind: NoteKind::Hold,
@@ -1430,33 +1718,52 @@ impl GameEngine {
                     });
                 }
                 NoteKind::Slide => {
-                    // Official SDGB_160 `OptionSlidespeedID` (`slide_offset_ms`, -600..+600ms => -1.0..+1.0):
-                    // Default (0.0) appears ~1 full beat ahead of ring approach with a snappy fade-in so
-                    // slide tracks are immediately readable before the star head arrives.
-                    // Negative `slide_offset_ms` = earlier (早), positive = later (晚);
-                    // NEVER shifts `slide_star_u` or judgment!
-                    let one_beat = 60.0 / note.bpm.max(40.0);
-                    let base_lead = (ring_app + one_beat.clamp(0.30, 0.65)).max(ring_app * 1.65);
-                    let appear_time =
-                        note.time - base_lead + self.settings.slide_offset_ms * 0.001;
+                    // Official MajdataPlay `SlideDrop.cs` / `SlideBase.cs` / `WifiDrop.cs` track appearance:
+                    // `FadeInTiming = note.time + (-3.926913 / maj_spd) + slide_offset_sec`
+                    // (300ms lead at speed 8.0, 359ms at speed 6.5; negative offset = earlier, positive = later;
+                    // NEVER shifts `slide_star_u`, `slide_start`, or judgment!).
+                    let maj_spd = if self.settings.note_speed >= 14.5 {
+                        RING_TOTAL_DIST / 0.12
+                    } else {
+                        maj_note_speed(self.settings.note_speed)
+                    };
+                    let fade_in_timing =
+                        note.time + (-3.926_913 / maj_spd) + self.settings.slide_offset_ms * 0.001;
+                    let fade_in_completed = note.time - 0.05;
+                    let fade_in_dur = (fade_in_completed - fade_in_timing).clamp(0.0, 0.2);
+                    let fade_in_cutoff = fade_in_timing + fade_in_dur;
                     let slide_start = note.time + note.slide_delay;
                     let slide_end = slide_start + note.slide_duration;
-                    if now < appear_time && now < note.time {
+
+                    if now < fade_in_timing && now < note.time {
                         continue;
                     }
                     if now > slide_end + SLIDE_GOOD_WINDOW + 0.05 {
                         continue;
                     }
 
-                    let fade_dur = (ring_app * 0.32).clamp(0.12, 0.24);
-                    let slide_alpha = if note.is_slide_instant {
-                        if now >= appear_time {
-                            1.0
-                        } else {
-                            0.0
-                        }
+                    let is_wifi = note
+                        .slide_path
+                        .as_ref()
+                        .and_then(|p| p.wifi_hit_lanes.as_ref())
+                        .is_some();
+
+                    let slide_alpha = if now < fade_in_timing {
+                        0.0f32
+                    } else if note.is_slide_instant {
+                        1.0f32
                     } else {
-                        ((now - appear_time) / fade_dur).clamp(0.0, 1.0) as f32
+                        let max_preview_alpha = if is_wifi { 1.0f32 } else { 0.5f32 };
+                        if now > fade_in_completed {
+                            1.0f32
+                        } else if now > fade_in_cutoff {
+                            max_preview_alpha
+                        } else if fade_in_dur <= 1e-4 {
+                            max_preview_alpha
+                        } else {
+                            (((now - fade_in_timing) / fade_in_dur).clamp(0.0, 1.0) as f32)
+                                * max_preview_alpha
+                        }
                     };
 
                     // Guide star motion is ALWAYS locked to `now` (never shifted by `slide_offset_ms`!).
@@ -1493,10 +1800,12 @@ impl GameEngine {
                         star_angle = tangent + FRAC_PI_2;
 
                         if let NoteRuntime::ActiveSlide {
-                            lane, wifi_lanes, ..
+                            segments,
+                            wifi_lanes,
+                            ..
                         } = &self.states[i]
                         {
-                            cleared_u = compute_cleared_u(path, *lane, *wifi_lanes);
+                            cleared_u = compute_cleared_u(path, segments, wifi_lanes.as_ref());
                         }
                     }
 
@@ -1560,19 +1869,118 @@ fn compute_slide_progress(note: &ChartNote, now: f64) -> f32 {
     (elapsed / note.slide_duration.max(0.01)).clamp(0.0, 1.0) as f32
 }
 
+fn make_active_slide(note: &ChartNote, se_fired: bool) -> NoteRuntime {
+    if let Some(path) = &note.slide_path {
+        if let Some(w_areas) = &path.wifi_hit_lanes {
+            return NoteRuntime::ActiveSlide {
+                segments: Vec::new(),
+                wifi_lanes: Some([
+                    SlideSegmentProgress::new(w_areas[0].len(), true),
+                    SlideSegmentProgress::new(w_areas[1].len(), true),
+                    SlideSegmentProgress::new(w_areas[2].len(), true),
+                ]),
+                se_fired,
+            };
+        }
+        let segments = path
+            .segment_specs
+            .iter()
+            .enumerate()
+            .map(|(k, spec)| SlideSegmentProgress::new(spec.areas.len(), k == 0))
+            .collect();
+        NoteRuntime::ActiveSlide {
+            segments,
+            wifi_lanes: None,
+            se_fired,
+        }
+    } else {
+        NoteRuntime::ActiveSlide {
+            segments: Vec::new(),
+            wifi_lanes: None,
+            se_fired,
+        }
+    }
+}
+
+/// Computes `(last_wait_time_sec, judge_timing_t0)` from the final segment's exact official `Const`
+/// (`NoteLoader.cs` / `SlideBase.cs`: proportional `bars + 1` duration for chained single-bracket
+/// slides, or explicit final segment duration when per-segment brackets are present).
+fn compute_slide_judge_timing(note: &ChartNote, path: &SlidePath) -> (f64, f64) {
+    let slide_start = note.time + note.slide_delay;
+    let slide_end = slide_start + note.slide_duration;
+
+    if path.wifi_hit_lanes.is_some() {
+        let last_wait = note.slide_duration * (WIFI_SLIDE_CONST as f64);
+        return (last_wait, slide_end - last_wait);
+    }
+
+    if let Some(last_spec) = path.segment_specs.last() {
+        let final_len = if !note.slide_seg_durations.is_empty()
+            && note.slide_seg_durations.len() == path.segment_specs.len()
+        {
+            *note.slide_seg_durations.last().unwrap()
+        } else {
+            let total_w: f64 = path
+                .segment_specs
+                .iter()
+                .map(|s| (s.bars as f64) + 1.0)
+                .sum::<f64>()
+                .max(1.0);
+            let last_w = (last_spec.bars as f64) + 1.0;
+            note.slide_duration * (last_w / total_w)
+        };
+        let last_wait = final_len * (last_spec.const_frac as f64);
+        (last_wait, slide_end - last_wait)
+    } else {
+        let last_wait = note.slide_duration * (path.last_zone_fraction as f64);
+        (last_wait, slide_end - last_wait)
+    }
+}
+
 fn compute_cleared_u(
     path: &SlidePath,
-    lane: SlideLaneProgress,
-    wifi_lanes: Option<[SlideLaneProgress; 3]>,
+    segments: &[SlideSegmentProgress],
+    wifi_lanes: Option<&[SlideSegmentProgress; 3]>,
 ) -> f32 {
     if let (Some(w_lanes), Some(w_areas)) = (wifi_lanes, path.wifi_hit_lanes.as_ref()) {
-        // Minimum progress across the 3 independent WiFi lanes so bars only vanish once swept
-        let u0 = w_lanes[0].cleared_u(&w_areas[0]);
-        let u1 = w_lanes[1].cleared_u(&w_areas[1]);
-        let u2 = w_lanes[2].cleared_u(&w_areas[2]);
-        u0.min(u1).min(u2)
+        // Official `WifiDrop.GetIndex()`:
+        // - All 3 empty -> 1.0
+        // - Center empty AND Left/Right remaining <= 1 -> 9/11
+        // - Else pick lane with largest remaining count and use its front zone's release_u
+        let r0 = w_lanes[0].remaining(w_areas[0].len());
+        let r1 = w_lanes[1].remaining(w_areas[1].len());
+        let r2 = w_lanes[2].remaining(w_areas[2].len());
+        if r0 == 0 && r1 == 0 && r2 == 0 {
+            return 1.0;
+        }
+        if r1 == 0 && r0 <= 1 && r2 <= 1 {
+            return 9.0 / 11.0;
+        }
+        let mut best_k = 0usize;
+        let mut max_r = r0;
+        if r1 > max_r {
+            max_r = r1;
+            best_k = 1;
+        }
+        if r2 > max_r {
+            best_k = 2;
+        }
+        let idx = w_lanes[best_k].cursor.min(w_areas[best_k].len().saturating_sub(1));
+        w_areas[best_k][idx].release_u
     } else {
-        lane.cleared_u(&path.hit_areas)
+        let mut best_u = 0.0f32;
+        for (seg, spec) in segments.iter().zip(path.segment_specs.iter()) {
+            let local_u = if seg.is_finished(spec.areas.len()) {
+                1.0
+            } else {
+                seg.cleared_u
+            };
+            let global_u = spec.seg_start_u + local_u * (spec.seg_end_u - spec.seg_start_u);
+            if global_u > best_u {
+                best_u = global_u;
+            }
+        }
+        best_u.clamp(0.0, 1.0)
     }
 }
 

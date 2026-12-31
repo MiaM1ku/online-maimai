@@ -465,23 +465,44 @@ E
         let s_ok = eng.step_rich(2.45, 1.0 / 60.0, &[a3.x, a3.y, a3.x, a3.y, 0.0], 0);
         assert_eq!(s_ok.score.slide.critical, 1, "Short slide should complete after touching A2->A3");
 
-        // 2. GrandV `1V75` (`[A1, A8|B8 (no_skip), A7, A6|B6, A5]`): CANNOT skip A8/B8!
+        // 2. GrandV `1V75` (`L5`: `[A1, B8|A8 (no_skip), A7, B6|A6 (no_skip), A5]`):
+        //    Official SlideTables.cs blocks skipping BOTH zone 1 (`B8|A8`) AND zone 3 (`B6|A6`)!
         let md_gv = "&title=GV\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}1V75[4:2],,,,E";
         let mut eng_gv = GameEngine::new();
         eng_gv.load_maidata(md_gv, 5).unwrap();
         let a8 = sensor_pos(7);
         let a7 = sensor_pos(6);
+        let a6 = sensor_pos(5);
         let a5 = sensor_pos(4);
         eng_gv.step_rich(1.5, 1.0 / 60.0, &[a1.x, a1.y, a1.x, a1.y, 1.0], 0);
         // Try skipping A8/B8 directly to A7 -> A5: blocked!
         eng_gv.step_rich(1.8, 1.0 / 60.0, &[a7.x, a7.y, a7.x, a7.y, 0.0], 0);
-        let gv_block = eng_gv.step_rich(2.4, 1.0 / 60.0, &[a5.x, a5.y, a5.x, a5.y, 0.0], 0);
-        assert_eq!(gv_block.score.slide.critical + gv_block.score.slide.great, 0, "GrandV must block skipping zone 1!");
-        // Touch A8 -> A7 -> A5 (skipping zone 3 A6/B6 is allowed!) -> completes!
-        eng_gv.step_rich(2.42, 1.0 / 60.0, &[a8.x, a8.y, a8.x, a8.y, 0.0], 0);
-        eng_gv.step_rich(2.44, 1.0 / 60.0, &[a7.x, a7.y, a7.x, a7.y, 0.0], 0);
+        let gv_block1 = eng_gv.step_rich(2.2, 1.0 / 60.0, &[a5.x, a5.y, a5.x, a5.y, 0.0], 0);
+        assert_eq!(gv_block1.score.slide.critical + gv_block1.score.slide.great, 0, "GrandV L5 must block skipping zone 1!");
+        // Touch A8 -> A7 -> A5 (attempting to skip zone 3 A6/B6 on L5): ALSO blocked!
+        eng_gv.step_rich(2.30, 1.0 / 60.0, &[a8.x, a8.y, a8.x, a8.y, 0.0], 0);
+        eng_gv.step_rich(2.35, 1.0 / 60.0, &[a7.x, a7.y, a7.x, a7.y, 0.0], 0);
+        let gv_block2 = eng_gv.step_rich(2.40, 1.0 / 60.0, &[a5.x, a5.y, a5.x, a5.y, 0.0], 0);
+        assert_eq!(gv_block2.score.slide.critical + gv_block2.score.slide.great, 0, "GrandV L5 must ALSO block skipping zone 3 (B6|A6)!");
+        // Touch A6 -> A5 -> completes!
+        eng_gv.step_rich(2.44, 1.0 / 60.0, &[a6.x, a6.y, a6.x, a6.y, 0.0], 0);
         let gv_ok = eng_gv.step_rich(2.48, 1.0 / 60.0, &[a5.x, a5.y, a5.x, a5.y, 0.0], 0);
-        assert_eq!(gv_ok.score.slide.critical, 1, "GrandV should complete after A8->A7->A5!");
+        assert_eq!(gv_ok.score.slide.critical, 1, "GrandV L5 should complete after A8->A7->A6->A5!");
+
+        // 2b. GrandV `1V74` (`L4`: `[A1, B8|A8 (no_skip), A7, B6, B5, A4]`):
+        //     Zone 1 (`B8|A8`) is no_skip, while zone 3 (`B6`) IS skippable!
+        let md_l4 = "&title=L4\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}1V74[4:2],,,,E";
+        let mut eng_l4 = GameEngine::new();
+        eng_l4.load_maidata(md_l4, 5).unwrap();
+        let b5 = sensor_pos(12);
+        let a4 = sensor_pos(3);
+        eng_l4.step_rich(1.5, 1.0 / 60.0, &[a1.x, a1.y, a1.x, a1.y, 1.0], 0);
+        eng_l4.step_rich(1.8, 1.0 / 60.0, &[a8.x, a8.y, a8.x, a8.y, 0.0], 0);
+        eng_l4.step_rich(2.0, 1.0 / 60.0, &[a7.x, a7.y, a7.x, a7.y, 0.0], 0);
+        // Skip B6 straight to B5 -> A4: allowed on L4!
+        eng_l4.step_rich(2.2, 1.0 / 60.0, &[b5.x, b5.y, b5.x, b5.y, 0.0], 0);
+        let l4_ok = eng_l4.step_rich(2.45, 1.0 / 60.0, &[a4.x, a4.y, a4.x, a4.y, 0.0], 0);
+        assert_eq!(l4_ok.score.slide.critical, 1, "GrandV L4 should allow skipping B6!");
 
         // 3. Standard skip-zone on `1-5` (`A1 -> B1 -> C -> B5 -> A5`): skipping B1 & B5 (`A1 -> C -> A5`) works!
         let md_str = "&title=Skip\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}1-5[4:2],,,,E";
@@ -559,21 +580,25 @@ E
         assert_eq!(judge_touch(0.285), Some((Judgment::Good, FastLate::Late)));
         assert_eq!(judge_touch(0.310), None);
 
-        // 2. Official Slide: asymmetric + `lastWaitTime` late expansion + early finish never misses
-        let last_wait = 0.15;
+        // 2. Official Modern MajdataPlay Slide judgment (`SlideBase.Judge`):
+        //    `ext_ms = min(last_wait * 1000 / 4, 22f)`, `p3 = 14f + ext_ms`, `Great = 21f/25f/29f`,
+        //    early finish (< -29f) is always Fast Good (NEVER misses!), Break keeps P1/P2 sub-tiers!
+        let last_wait = 0.15f64; // ext = 0.0375s -> p3 = 14f + 0.0375 = 0.270833s
+        let ext = (last_wait / 4.0).min(22.0 * FRAME_SEC);
         assert_eq!(
             judge_slide(-10.0 * FRAME_SEC, last_wait, false, false),
             (Judgment::CriticalPerfect, FastLate::Exact)
         );
         assert_eq!(
-            judge_slide(14.0 * FRAME_SEC + last_wait - 0.001, last_wait, false, false),
+            judge_slide(14.0 * FRAME_SEC + ext - 0.001, last_wait, false, false),
             (Judgment::CriticalPerfect, FastLate::Exact)
         );
+        // Non-break at -19f (316.7ms <= 21f = 350ms) -> GreatHigh Fast
         assert_eq!(
-            judge_slide(-20.0 * FRAME_SEC, last_wait, false, false),
+            judge_slide(-19.0 * FRAME_SEC, last_wait, false, false),
             (Judgment::GreatHigh, FastLate::Fast)
         );
-        // Very early finish (< -26f) -> Fast Good (NEVER Miss!)
+        // Very early finish (< -29f) -> Fast Good (NEVER Miss!)
         assert_eq!(
             judge_slide(-40.0 * FRAME_SEC, last_wait, false, false),
             (Judgment::Good, FastLate::Fast)
@@ -582,21 +607,31 @@ E
             judge_slide(38.0 * FRAME_SEC + last_wait, last_wait, false, false),
             (Judgment::Miss, FastLate::Late)
         );
-        // Break Slide sub-tiers
+        // Break Slide sub-tiers: P1/P2 inside p3, and GreatHigh/GreatMid/GreatLow at 21f/25f/29f
         assert_eq!(
-            judge_slide(-16.0 * FRAME_SEC, last_wait, true, false),
+            judge_slide(-0.12, last_wait, true, false),
+            (Judgment::PerfectHigh, FastLate::Fast)
+        );
+        assert_eq!(
+            judge_slide(-0.22, last_wait, true, false),
+            (Judgment::PerfectLow, FastLate::Fast)
+        );
+        assert_eq!(
+            judge_slide(-19.0 * FRAME_SEC, last_wait, true, false),
             (Judgment::GreatHigh, FastLate::Fast)
         );
         assert_eq!(
-            judge_slide(-20.0 * FRAME_SEC, last_wait, true, false),
+            judge_slide(-23.0 * FRAME_SEC, last_wait, true, false),
             (Judgment::GreatMid, FastLate::Fast)
         );
         assert_eq!(
-            judge_slide(-24.0 * FRAME_SEC, last_wait, true, false),
+            judge_slide(-27.0 * FRAME_SEC, last_wait, true, false),
             (Judgment::GreatLow, FastLate::Fast)
         );
 
-        // 3. `slide_offset_ms` must shift ONLY track `slide_alpha` (`appear_time`), NEVER `slide_star_u`!
+        // 3. `slide_offset_ms` must shift ONLY track `slide_alpha` (`FadeInTiming`), NEVER `slide_star_u`!
+        //    At default note_speed = 6.5, slide lead = 3.926913 / maj_note_speed(6.5) ≈ 0.3591s
+        //    (so for note.time = 2.0: FadeInTiming ≈ 1.6409s for offset=0, ≈ 1.8909s for offset=+250ms).
         let md = "&title=SlideOff\n&wholebpm=120\n&first=2.0\n&inote_5=(120){4}1-5[4:2],,,,E";
         let mut e0 = GameEngine::new();
         e0.load_maidata(md, 5).unwrap();
@@ -604,9 +639,16 @@ E
         e1.settings.slide_offset_ms = 250.0;
         e1.load_maidata(md, 5).unwrap();
 
-        // At t = 0.92 (during fade-in before star arrives): alpha differs, star_u both -1
-        let snap0_pre = e0.step_rich(0.92, 1.0 / 60.0, &[], 0);
-        let snap1_pre = e1.step_rich(0.92, 1.0 / 60.0, &[], 0);
+        // At t = 1.00 (1.0s before note.time): neither slide should have appeared yet (fixed 700-860ms early bug!)
+        let snap0_early = e0.step_rich(1.00, 1.0 / 60.0, &[], 0);
+        assert!(
+            snap0_early.notes.iter().all(|n| n.kind != NoteKind::Slide),
+            "Slide must NOT appear 1.0s early at speed 6.5!"
+        );
+
+        // At t = 1.75 (during 0->0.5 fade-in of e0, still before e1's +250ms shifted fade_in_timing):
+        let snap0_pre = e0.step_rich(1.75, 1.0 / 60.0, &[], 0);
+        let snap1_pre = e1.step_rich(1.75, 1.0 / 60.0, &[], 0);
         let a0 = snap0_pre
             .notes
             .iter()
@@ -619,7 +661,28 @@ E
             .find(|n| n.kind == NoteKind::Slide)
             .map(|n| n.slide_alpha)
             .unwrap_or(0.0);
-        assert!(a0 > a1, "positive slide_offset_ms must delay track appearance");
+        assert!(a0 > 0.1 && a0 < 0.5, "expected 0..0.5 preview fade at t=1.75, got {}", a0);
+        assert_eq!(a1, 0.0, "positive +250ms slide_offset_ms must delay track appearance");
+
+        // At t = 1.88 (after fade_in_cutoff, before note.time - 0.05 = 1.95): holds exact 0.5 preview alpha!
+        let snap0_hold = e0.step_rich(1.88, 1.0 / 60.0, &[], 0);
+        let a0_hold = snap0_hold
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Slide)
+            .unwrap()
+            .slide_alpha;
+        assert!((a0_hold - 0.5).abs() < 1e-4, "expected 0.5 preview alpha hold, got {}", a0_hold);
+
+        // At t = 1.96 (past note.time - 0.05 = 1.95): snaps to full 1.0 opacity!
+        let snap0_full = e0.step_rich(1.96, 1.0 / 60.0, &[], 0);
+        let a0_full = snap0_full
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Slide)
+            .unwrap()
+            .slide_alpha;
+        assert!((a0_full - 1.0).abs() < 1e-4, "expected 1.0 full alpha after note.time-0.05, got {}", a0_full);
 
         // At t = 3.0 (halfway through slide travel): `slide_star_u` MUST be 100% identical!
         let snap0_mid = e0.step_rich(3.0, 1.0 / 60.0, &[], 0);
@@ -850,5 +913,500 @@ E
         let snap = last.unwrap();
         assert!((snap.score.achievement - 101.0).abs() < 1e-5, "got {}", snap.score.achievement);
         assert_eq!(snap.score.clear_lamp, "AP+");
+    }
+
+    #[test]
+    fn test_41_official_slide_tables_const_noskip_and_wifi() {
+        use crate::geometry::{segment_slide_table, WIFI_SLIDE_CONST};
+
+        // 1. Circle 1..8 (via ArcRight from button 1 = CW)
+        let circle_expected: [(u8, u16, f32, usize, Option<usize>); 8] = [
+            (1, 7, 0.465, 2, Some(0)),  // circle2: A1! -> A2
+            (2, 15, 0.233, 3, Some(1)), // circle3: A1 -> A2! -> A3
+            (3, 23, 0.155, 4, None),
+            (4, 31, 0.116, 5, None),
+            (5, 39, 0.093, 6, None),
+            (6, 47, 0.078, 7, None),
+            (7, 55, 0.066, 8, None),
+            (0, 63, 0.058, 9, None),    // circle1: full 360
+        ];
+        for (end, exp_bars, exp_const, exp_zones, exp_ns) in circle_expected {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape: SlideShape::ArcRight,
+                start_btn: 0,
+                end_btn: end,
+                mid_btn: None,
+            });
+            assert_eq!(bars, exp_bars, "circle end={}", end);
+            assert!((c - exp_const).abs() < 1e-5, "circle const end={}", end);
+            assert_eq!(areas.len(), exp_zones);
+            for (k, a) in areas.iter().enumerate() {
+                assert_eq!(a.no_skip, exp_ns == Some(k), "circle end={} zone {}", end, k);
+            }
+        }
+
+        // 2. Straight line3..line7
+        let line_expected: [(u8, u16, f32, usize, Option<usize>); 5] = [
+            (2, 13, 0.182, 3, Some(1)), // line3: A2|B2!
+            (3, 18, 0.190, 4, None),    // line4
+            (4, 19, 0.152, 5, None),    // line5
+            (5, 18, 0.190, 4, None),    // line6
+            (6, 13, 0.182, 3, Some(1)), // line7: A8|B8!
+        ];
+        for (end, exp_bars, exp_const, exp_zones, exp_ns) in line_expected {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape: SlideShape::Straight,
+                start_btn: 0,
+                end_btn: end,
+                mid_btn: None,
+            });
+            assert_eq!(bars, exp_bars);
+            assert!((c - exp_const).abs() < 1e-5);
+            assert_eq!(areas.len(), exp_zones);
+            for (k, a) in areas.iter().enumerate() {
+                assert_eq!(a.no_skip, exp_ns == Some(k));
+            }
+        }
+
+        // 3. CenterV v1..v8 (v5 -> line5)
+        let v_expected: [(u8, u16, f32); 8] = [
+            (0, 20, 0.185),
+            (1, 19, 0.150),
+            (2, 19, 0.158),
+            (3, 19, 0.158),
+            (4, 19, 0.152), // line5
+            (5, 19, 0.158),
+            (6, 19, 0.158),
+            (7, 19, 0.154),
+        ];
+        for (end, exp_bars, exp_const) in v_expected {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape: SlideShape::CenterV,
+                start_btn: 0,
+                end_btn: end,
+                mid_btn: None,
+            });
+            assert_eq!(bars, exp_bars);
+            assert!((c - exp_const).abs() < 1e-5);
+            assert_eq!(areas.len(), 5);
+        }
+
+        // 4. ppqq1..8 + verify ppqq6 (C|B8, B7|B6) & ppqq8 (B1|A1) exact multi-sensor masks
+        let ppqq_expected: [(u8, u16, f32, usize); 8] = [
+            (0, 35, 0.065, 7),
+            (1, 28, 0.086, 6),
+            (2, 22, 0.157, 5),
+            (3, 49, 0.065, 10),
+            (4, 49, 0.065, 10),
+            (5, 48, 0.067, 10),
+            (6, 46, 0.079, 9),
+            (7, 41, 0.0626, 8),
+        ];
+        for (end, exp_bars, exp_const, exp_zones) in ppqq_expected {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape: SlideShape::GrandLoopCCW,
+                start_btn: 0,
+                end_btn: end,
+                mid_btn: None,
+            });
+            assert_eq!(bars, exp_bars, "ppqq end={}", end);
+            assert!((c - exp_const).abs() < 1e-5, "ppqq const end={}", end);
+            assert_eq!(areas.len(), exp_zones);
+            if end == 5 {
+                // ppqq6: zone 7 = C|B8 (bits 16 | 15), zone 8 = B7|B6 (bits 14 | 13)
+                assert_eq!(areas[7].sensor_mask, (1u64 << 16) | (1u64 << 15));
+                assert_eq!(areas[8].sensor_mask, (1u64 << 14) | (1u64 << 13));
+            }
+            if end == 7 {
+                // ppqq8: zone 6 = B1|A1 (bits 8 | 0)
+                assert_eq!(areas[6].sensor_mask, (1u64 << 8) | (1u64 << 0));
+            }
+        }
+
+        // 5. GrandV L2..L5 (both CCW turn1=7 and mirrored CW turn1=3)
+        let l_expected: [(u8, u16, f32, usize, &[usize]); 4] = [
+            (1, 32, 0.100, 6, &[1]),
+            (2, 34, 0.104, 7, &[1]),
+            (3, 32, 0.098, 6, &[1]),
+            (4, 28, 0.105, 5, &[1, 3]),
+        ];
+        for (end, exp_bars, exp_const, exp_zones, exp_ns) in l_expected {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape: SlideShape::GrandV,
+                start_btn: 0,
+                end_btn: end,
+                mid_btn: Some(6), // turn1 = 7
+            });
+            assert_eq!(bars, exp_bars);
+            assert!((c - exp_const).abs() < 1e-5);
+            assert_eq!(areas.len(), exp_zones);
+            for (k, a) in areas.iter().enumerate() {
+                assert_eq!(a.no_skip, exp_ns.contains(&k));
+            }
+        }
+
+        // 6. Thunder s/z (`bars=30, Const=0.130, 7 zones`)
+        for shape in [SlideShape::ThunderS, SlideShape::ThunderZ] {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape,
+                start_btn: 0,
+                end_btn: 4,
+                mid_btn: None,
+            });
+            assert_eq!(bars, 30);
+            assert!((c - 0.130).abs() < 1e-5);
+            assert_eq!(areas.len(), 7);
+        }
+
+        // 7. Inner loop pq1..pq8
+        let pq_expected: [(u8, u16, f32, usize); 8] = [
+            (0, 33, 0.095, 9),
+            (1, 30, 0.112, 8),
+            (2, 27, 0.125, 7),
+            (3, 24, 0.139, 6),
+            (4, 21, 0.160, 5),
+            (5, 42, 0.080, 12),
+            (6, 40, 0.084, 11),
+            (7, 36, 0.0895, 10),
+        ];
+        for (end, exp_bars, exp_const, exp_zones) in pq_expected {
+            let (areas, bars, c) = segment_slide_table(SlideSegment {
+                shape: SlideShape::LoopCCW,
+                start_btn: 0,
+                end_btn: end,
+                mid_btn: None,
+            });
+            assert_eq!(bars, exp_bars);
+            assert!((c - exp_const).abs() < 1e-5);
+            assert_eq!(areas.len(), exp_zones);
+        }
+
+        // 8. WiFi 3 lanes (`A6|D6`, `A5|B5`, `A4|D5`, `Const = 0.162870`)
+        let wifi = SlidePath::build(&[SlideSegment {
+            shape: SlideShape::Wifi,
+            start_btn: 0,
+            end_btn: 4,
+            mid_btn: None,
+        }]);
+        assert!((wifi.last_zone_fraction - WIFI_SLIDE_CONST).abs() < 1e-6);
+        let lanes = wifi.wifi_hit_lanes.as_ref().unwrap();
+        assert_eq!(lanes[0][3].sensor_mask, (1u64 << 5) | (1u64 << 22)); // A6 | D6
+        assert_eq!(lanes[1][3].sensor_mask, (1u64 << 4) | (1u64 << 12)); // A5 | B5
+        assert_eq!(lanes[2][3].sensor_mask, (1u64 << 3) | (1u64 << 21)); // A4 | D5
+        assert!(lanes.iter().all(|l| l[3].is_last && !l[2].is_last));
+    }
+
+    #[test]
+    fn test_connect_slide_self_intersecting_anti_skip_and_too_late_good() {
+        // 1. Self-intersecting chain `1-5-1[4:2]`:
+        //    Seg 0 = `1-5` (`A1->B1->C->B5->A5`), Seg 1 = `5-1` (`A5->B5->C->B1->A1`).
+        //    Touching `A1 -> B1 -> C -> A1` (never reaching B5/A5!) MUST NOT complete Seg 1!
+        let md = "&title=Conn\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}1-5-1[4:2],,,,E";
+        let mut eng = GameEngine::new();
+        eng.load_maidata(md, 5).unwrap();
+        let a1 = sensor_pos(0);
+        let b1 = sensor_pos(8);
+        let c = sensor_pos(16);
+        let b5 = sensor_pos(12);
+        let a5 = sensor_pos(4);
+
+        // Sweep only halfway through Seg 0 (`A1 -> B1 -> C`) then return straight to `B1 -> A1`!
+        eng.step_rich(1.50, 1.0 / 60.0, &[a1.x, a1.y, b1.x, b1.y, 1.0], 0);
+        eng.step_rich(1.70, 1.0 / 60.0, &[b1.x, b1.y, c.x, c.y, 0.0], 0);
+        eng.step_rich(1.90, 1.0 / 60.0, &[c.x, c.y, b1.x, b1.y, 0.0], 0);
+        let cheese = eng.step_rich(2.10, 1.0 / 60.0, &[b1.x, b1.y, a1.x, a1.y, 0.0], 0);
+        assert_eq!(
+            cheese.score.slide.critical + cheese.score.slide.great + cheese.score.slide.good,
+            0,
+            "ConnectSlide 1-5-1 must NOT allow prematurely finishing Seg 1 before Seg 0 reaches remaining<=1!"
+        );
+
+        // Now legitimately finish Seg 0 (`B5 -> A5`) and return (`B5 -> C -> B1 -> A1`): completes CP!
+        eng.step_rich(2.20, 1.0 / 60.0, &[c.x, c.y, b5.x, b5.y, 0.0], 0);
+        eng.step_rich(2.30, 1.0 / 60.0, &[b5.x, b5.y, a5.x, a5.y, 0.0], 0);
+        eng.step_rich(2.36, 1.0 / 60.0, &[a5.x, a5.y, c.x, c.y, 0.0], 0);
+        let done = eng.step_rich(2.45, 1.0 / 60.0, &[c.x, c.y, a1.x, a1.y, 0.0], 0);
+        assert_eq!(done.score.slide.critical, 1, "ConnectSlide 1-5-1 must complete cleanly!");
+        let slide_eff = done
+            .effects
+            .iter()
+            .find(|e| e.is_slide)
+            .expect("Slide completion must emit JudgeEffect with is_slide=true");
+        assert!(!slide_eff.is_touch);
+        assert!(Point2::new(slide_eff.x, slide_eff.y).dist(button_pos(0)) < 0.02);
+
+        // 2. Short chain `1^2^3` (`TotalJudgeQueueLen = 3 < 4`): A2 is no_skip!
+        let short_chain = SlidePath::build(&[
+            SlideSegment {
+                shape: SlideShape::ArcShort,
+                start_btn: 0,
+                end_btn: 1,
+                mid_btn: None,
+            },
+            SlideSegment {
+                shape: SlideShape::ArcShort,
+                start_btn: 1,
+                end_btn: 2,
+                mid_btn: None,
+            },
+        ]);
+        assert!(!short_chain.segment_specs[0].areas[0].no_skip);
+        assert!(short_chain.segment_specs[0].areas[1].no_skip);
+        assert!(short_chain.segment_specs[1].areas[0].no_skip);
+        assert!(!short_chain.segment_specs[1].areas[1].no_skip);
+        assert!(!short_chain.segment_specs[0].areas[1].is_last);
+        assert!(short_chain.segment_specs[1].areas[1].is_last);
+
+        // 3. Long chain `1-3-5` (`TotalJudgeQueueLen = 5 >= 4`): ALL zones become skippable!
+        let long_chain = SlidePath::build(&[
+            SlideSegment {
+                shape: SlideShape::Straight,
+                start_btn: 0,
+                end_btn: 2,
+                mid_btn: None,
+            },
+            SlideSegment {
+                shape: SlideShape::Straight,
+                start_btn: 2,
+                end_btn: 4,
+                mid_btn: None,
+            },
+        ]);
+        assert!(
+            long_chain
+                .segment_specs
+                .iter()
+                .all(|sp| sp.areas.iter().all(|a| !a.no_skip)),
+            "Chain with TotalJudgeQueueLen >= 4 must set all zones skippable!"
+        );
+
+        // 4. Official `TooLateJudge`: reaching `remaining == 1` (all zones except final `A5`)
+        //    and letting timeout pass awards LateGood (NOT Miss)!
+        let md_tl = "&title=TooLate\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}1-5[4:2],,,,E";
+        let mut eng_tl = GameEngine::new();
+        eng_tl.load_maidata(md_tl, 5).unwrap();
+        eng_tl.step_rich(1.5, 1.0 / 60.0, &[a1.x, a1.y, a1.x, a1.y, 1.0], 0);
+        eng_tl.step_rich(1.8, 1.0 / 60.0, &[c.x, c.y, c.x, c.y, 0.0], 0);
+        eng_tl.step_rich(2.0, 1.0 / 60.0, &[b5.x, b5.y, b5.x, b5.y, 0.0], 0);
+        // Release B5 so queue advances to `[A5]` (`remaining == 1`), then let slide time out (> 2.5 + 0.6 = 3.1s)
+        eng_tl.step_rich(2.1, 1.0 / 60.0, &[], 0);
+        let snap_tl = eng_tl.step_rich(3.2, 1.0 / 60.0, &[], 0);
+        assert_eq!(snap_tl.score.slide.good, 1, "TooLateJudge with remaining==1 must award LateGood!");
+        assert_eq!(snap_tl.score.slide.miss, 0);
+    }
+
+    #[test]
+    fn test_touch_group_over_50pct_auto_judge_and_touch_hold_group() {
+        // 1. 3-note connected TouchGroup `B1/B2/C`:
+        //    - Hitting 1/3 (`B1`) does NOT auto-judge remaining 2.
+        //    - Hitting 2/3 (`B2`, >50%) immediately auto-judges `C` with the group's judgment!
+        let md3 = "&title=TG3\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}B1/B2/C,,,E";
+        let mut eng = GameEngine::new();
+        eng.load_maidata(md3, 5).unwrap();
+        assert_eq!(eng.chart.notes.len(), 3);
+        let gid = eng.chart.notes[0].touch_group_id.expect("B1/B2/C must share TouchGroup");
+        assert!(eng.chart.notes.iter().all(|n| n.touch_group_id == Some(gid)));
+
+        let b1 = sensor_pos(8);
+        let b2 = sensor_pos(9);
+        // Hit B1 at t=1.00 (1/3 = 33.3% <= 50%)
+        let s1 = eng.step_rich(1.00, 1.0 / 60.0, &[b1.x, b1.y, b1.x, b1.y, 1.0], 0);
+        assert_eq!(s1.score.touch.critical, 1, "1/3 hit must NOT auto-judge remaining notes!");
+        // Hit B2 at t=1.18 (Late PerfectLow, 2/3 = 66.7% > 50% -> C auto-judges as Late PerfectLow!)
+        let s2 = eng.step_rich(1.18, 1.0 / 60.0, &[b2.x, b2.y, b2.x, b2.y, 1.0], 0);
+        assert_eq!(s2.score.touch.critical, 1);
+        assert_eq!(s2.score.touch.perfect, 2, "2/3 hit must auto-judge C with group's Late Perfect!");
+        assert!(s2.effects.iter().any(|e| e.is_touch && !e.is_slide));
+
+        // 2. 2-note connected TouchGroup `B1/B2`: 1/2 = 50% (NOT strictly > 50%) must NOT auto-judge!
+        let md2 = "&title=TG2\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}B1/B2,,,E";
+        let mut eng2 = GameEngine::new();
+        eng2.load_maidata(md2, 5).unwrap();
+        let s2_half = eng2.step_rich(1.00, 1.0 / 60.0, &[b1.x, b1.y, b1.x, b1.y, 1.0], 0);
+        assert_eq!(s2_half.score.touch.critical, 1, "1/2 (exactly 50%) must NOT auto-judge B2!");
+
+        // 3. Non-adjacent simultaneous touches `A1/A5`: MUST NOT share a TouchGroup!
+        let md_sep = "&title=TGSep\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}A1/A5,,,E";
+        let mut eng_sep = GameEngine::new();
+        eng_sep.load_maidata(md_sep, 5).unwrap();
+        assert!(eng_sep.chart.notes.iter().all(|n| n.touch_group_id.is_none()));
+
+        // 4. Mixed Touch + TouchHold cluster `B1/B2/Ch[4:2]`:
+        //    Hitting B1 & B2 (>50%) auto-judges Ch's head as CP and transitions Ch into ActiveHold
+        //    (`missed_head = false`, so holding C during the body yields Critical Perfect, not GreatLow!).
+        let md_mix = "&title=TGMix\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}B1/B2/Ch[4:2],,,,E";
+        let mut eng_mix = GameEngine::new();
+        eng_mix.load_maidata(md_mix, 5).unwrap();
+        let smix = eng_mix.step_rich(
+            1.00,
+            1.0 / 60.0,
+            &[b1.x, b1.y, b1.x, b1.y, 1.0, b2.x, b2.y, b2.x, b2.y, 1.0],
+            0,
+        );
+        assert_eq!(smix.score.touch.critical, 2);
+        assert!(
+            smix.notes.iter().any(|n| n.kind == NoteKind::TouchHold),
+            "Ch should remain active as ActiveHold"
+        );
+        let mut tm = 1.15f64;
+        let mut last_mix = None;
+        while tm <= 2.05 {
+            // Hold C from 1.15..1.85 (no fresh rising edge at head, inside 250ms head / 200ms tail grace)
+            let segs = if tm <= 1.85 {
+                &[0.0f32, 0.0, 0.0, 0.0, 0.0][..]
+            } else {
+                &[][..]
+            };
+            last_mix = Some(eng_mix.step_rich(tm, 1.0 / 60.0, segs, 0));
+            tm += 1.0 / 60.0;
+        }
+        assert_eq!(
+            last_mix.unwrap().score.hold.critical,
+            1,
+            "Auto-judged TouchHold must enter ActiveHold with CP head (not missed_head)!"
+        );
+
+        // 5. TouchHoldGroup >50% body sharing (`B1h[4:2]/B2h[4:2]/Ch[4:2]`):
+        //    Holding only B1 & B2 (2/3 > 50%) keeps C held for the full hold duration -> 3 CP!
+        let md_thg = "&title=THG\n&wholebpm=120\n&first=1.0\n&inote_5=(120){4}B1h[4:2]/B2h[4:2]/Ch[4:2],,,,E";
+        let mut eng_thg = GameEngine::new();
+        eng_thg.load_maidata(md_thg, 5).unwrap();
+        assert!(eng_thg.chart.notes.iter().all(|n| n.touch_hold_group_id.is_some()));
+        let dt = 1.0f64 / 60.0;
+        let mut t = 1.0f64;
+        let mut last = None;
+        while t <= 2.1 {
+            let jp = if (t - 1.0).abs() < 1e-4 { 1.0 } else { 0.0 };
+            last = Some(eng_thg.step_rich(
+                t,
+                dt,
+                &[b1.x, b1.y, b1.x, b1.y, jp, b2.x, b2.y, b2.x, b2.y, jp],
+                0,
+            ));
+            t += dt;
+        }
+        assert_eq!(
+            last.unwrap().score.hold.critical,
+            3,
+            "TouchHoldGroup >50% body sharing must keep all 3 TouchHolds Critical Perfect!"
+        );
+    }
+
+    #[test]
+    fn test_touch_reserve_emission_and_wire_contract_json() {
+        // 3 consecutive Touch/TouchHold notes on C (`t = 1.00, 1.25, 1.50`), with 2nd note EACH (`C/A1`)
+        // and 3rd note TouchHold (`Ch[4:1]`), plus a far-away C at `t = 5.00` (outside `touch_app * 2.5`).
+        let md = "&title=Res\n&wholebpm=120\n&first=1.0\n&inote_5=(120){8}C,C/A1,Ch[4:1],,,,,,,,,,,,,C,E";
+        let mut eng = GameEngine::new();
+        eng.load_maidata(md, 5).unwrap();
+        // Default touch_speed = 7.0 -> touch_app ≈ 0.500s, lookahead = 1.25s
+
+        // At t = 0.20 (front C at 1.00 not yet visible): NO reserve hints
+        let s0 = eng.step_rich(0.20, 1.0 / 60.0, &[], 0);
+        assert!(s0.touch_reserves.is_empty(), "No reserve before front Touch is visible");
+
+        // At t = 0.70 (front C at 1.00 is visible; 1.25 and 1.50 are within 0.70 + 1.25 = 1.95; 5.00 is out):
+        let s1 = eng.step_rich(0.70, 1.0 / 60.0, &[], 0);
+        assert_eq!(s1.touch_reserves.len(), 1);
+        let r1 = &s1.touch_reserves[0];
+        assert_eq!(r1.sensor, 16);
+        assert!(r1.x.abs() < 1e-4 && r1.y.abs() < 1e-4);
+        assert!(r1.is_each, "Immediate next note on C (C/A1) is EACH");
+        assert!(!r1.is_hold, "Immediate next note on C is Touch, not TouchHold");
+        assert_eq!(r1.count, 2, "2 upcoming notes on C within touch_app*2.5");
+
+        // Hit 1st C at t = 1.00 -> now 2nd C (`C/A1`) is front, 3rd (`Ch`) is next queued -> count=1, is_hold=true!
+        let s2 = eng.step_rich(1.00, 1.0 / 60.0, &[0.0, 0.0, 0.0, 0.0, 1.0], 0);
+        assert_eq!(s2.touch_reserves.len(), 1);
+        let r2 = &s2.touch_reserves[0];
+        assert_eq!(r2.sensor, 16);
+        assert!(r2.is_hold, "Next queued note on C is now TouchHold");
+        assert_eq!(r2.count, 1);
+
+        // Verify exact JSON wire contract keys (`touch_reserves`, `is_slide`, `slide_angle`, `is_touch`)
+        let json = serde_json::to_string(&s2).unwrap();
+        assert!(json.contains("\"touch_reserves\""));
+        assert!(json.contains("\"is_each\""));
+        assert!(json.contains("\"is_hold\""));
+        assert!(json.contains("\"count\""));
+        assert!(json.contains("\"is_slide\""));
+        assert!(json.contains("\"slide_angle\""));
+        assert!(json.contains("\"is_touch\""));
+    }
+
+    #[test]
+    fn test_majdata_timing_speed_and_star_rotation_alignment() {
+        use crate::engine::{RING_SCALE_FRAC, R_INNER};
+
+        // 1. Verify official MajdataPlay ring approach durations against spec table (§5.4)
+        let mut s = EngineSettings::default();
+        for (spd, exp_ms) in [(1.0, 2474.4), (6.5, 671.9), (8.0, 561.4), (10.0, 460.6)] {
+            s.note_speed = spd;
+            let got_ms = s.ring_approach_sec() * 1000.0;
+            assert!(
+                (got_ms - exp_ms).abs() < 1.0,
+                "speed {} expected {}ms, got {}ms",
+                spd,
+                exp_ms,
+                got_ms
+            );
+        }
+
+        // 2. Verify scaling phase (progress <= RING_SCALE_FRAC) stays at R_INNER (0.2552)
+        //    and Slide lead at speed 8.0 is exact 300.0ms!
+        let md = "&title=Timing\n&wholebpm=120\n&first=2.0\n&inote_5=(120){4}1-5[4:2],2$,3$$,E";
+        let mut eng = GameEngine::new();
+        eng.settings.note_speed = 8.0;
+        eng.load_maidata(md, 5).unwrap();
+        let ring_app = eng.settings.ring_approach_sec();
+
+        // At progress = 0.40 (< RING_SCALE_FRAC = 0.5135): Tap star sits at exact R_INNER!
+        assert!(0.40 < RING_SCALE_FRAC);
+        let t_scale = 2.0 - ring_app * (1.0 - 0.40);
+        let snap_scale = eng.step_rich(t_scale, 1.0 / 60.0, &[], 0);
+        let star = snap_scale
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Tap && n.button == 0)
+            .unwrap();
+        let r_scale = star.x.hypot(star.y) as f64;
+        assert!(
+            (r_scale - R_INNER).abs() < 1e-4,
+            "Scaling phase must hold at R_INNER={}, got {}",
+            R_INNER,
+            r_scale
+        );
+
+        // Slide at note.time = 2.0 with speed = 8.0: FadeInTiming = 2.0 - 0.300 = 1.700s!
+        let snap_before = eng.step_rich(1.695, 1.0 / 60.0, &[], 0);
+        assert!(snap_before.notes.iter().all(|n| n.kind != NoteKind::Slide));
+        let snap_after = eng.step_rich(1.750, 1.0 / 60.0, &[], 0);
+        assert!(snap_after.notes.iter().any(|n| n.kind == NoteKind::Slide && n.slide_alpha > 0.0));
+
+        // 3. Verify Star `RotateSpeed`:
+        //    - Slide star `1-5[4:2]` (`bars=19 -> weight=20, dur=1.0`): ~185.14 deg/s
+        //    - Non-rotating star `2$` at t=2.5: 0 deg/s (`star_angle == 0`)
+        //    - Fake-rotating star `3$$` at t=3.0: 440 deg/s
+        let snap_stars = eng.step_rich(2.35, 1.0 / 60.0, &[], 0);
+        let n_plain_star = snap_stars
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Tap && n.button == 1)
+            .unwrap();
+        assert_eq!(n_plain_star.star_angle, 0.0, "`2$` must not rotate");
+
+        let snap_fake = eng.step_rich(2.85, 1.0 / 60.0, &[], 0);
+        let n_fake_star = snap_fake
+            .notes
+            .iter()
+            .find(|n| n.kind == NoteKind::Tap && n.button == 2)
+            .unwrap();
+        let expected_fake_angle = ((2.85 - 3.0) * 440.0f64.to_radians()) as f32;
+        assert!(
+            (n_fake_star.star_angle - expected_fake_angle).abs() < 1e-3,
+            "`3$$` expected {} rad, got {}",
+            expected_fake_angle,
+            n_fake_star.star_angle
+        );
     }
 }

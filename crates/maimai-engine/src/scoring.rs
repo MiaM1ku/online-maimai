@@ -132,23 +132,19 @@ pub const TOUCH_LATE_GM_WINDOW: f64 = 14.0 * FRAME_SEC; // +233.33 ms
 pub const TOUCH_LATE_GL_WINDOW: f64 = 15.0 * FRAME_SEC; // +250.00 ms
 pub const TOUCH_GOOD_WINDOW: f64 = 18.0 * FRAME_SEC; // +300.00 ms
 
-/// Official SDGB_160 SlideOut timing windows (relative to `t0 = slide_end - lastWaitTime`,
-/// with late side expanded by `+lastWaitTime`):
-/// - Critical: `[-14f, +14f + ext]`
-/// - Fast Great: `[-26f, -14f)` (Break sub-tiers at `-18f`, `-22f`, `-26f`)
-/// - Late Great: `(+14f + ext, +26f + ext]` (Break sub-tiers at `+17f`, `+20f`, `+26f`)
-/// - Fast Good: `< -26f` (never misses on early completion!)
-/// - Late Good: `(+26f + ext, +36f + ext]`
-pub const SLIDE_FAST_CP_WINDOW: f64 = 14.0 * FRAME_SEC; // -233.33 ms
-pub const SLIDE_FAST_GH_WINDOW: f64 = 18.0 * FRAME_SEC; // -300.00 ms
-pub const SLIDE_FAST_GM_WINDOW: f64 = 22.0 * FRAME_SEC; // -366.67 ms
-pub const SLIDE_FAST_GL_WINDOW: f64 = 26.0 * FRAME_SEC; // -433.33 ms
-
-pub const SLIDE_LATE_CP_BASE: f64 = 14.0 * FRAME_SEC; // +233.33 ms (+ ext)
-pub const SLIDE_LATE_GH_BASE: f64 = 17.0 * FRAME_SEC; // +283.33 ms (+ ext)
-pub const SLIDE_LATE_GM_BASE: f64 = 20.0 * FRAME_SEC; // +333.33 ms (+ ext)
-pub const SLIDE_LATE_GL_BASE: f64 = 26.0 * FRAME_SEC; // +433.33 ms (+ ext)
-pub const SLIDE_GOOD_WINDOW: f64 = 36.0 * FRAME_SEC; // +600.00 ms (+ ext)
+/// Official MajdataPlay Modern Slide judgment windows (`SlideBase.Judge` + `NoteLongDrop.cs`)
+/// relative to `JudgeTiming = slide_end - LastWaitTimeSec`:
+/// - `ext_ms = min(LastWaitTimeSec * 1000 / 4, 22f)`
+/// - `p3 = 14f + ext_ms` (`p1 = p3/3`, `p2 = 2*p3/3`; Break Slides keep P1/P2, normal collapse to CP)
+/// - `GreatHigh <= 21f`, `GreatMid <= 25f`, `GreatLow <= 29f`, `Good > 29f` (early finish never misses!)
+/// - Timeout at `slide_end + 36f` (`TooLateJudge` awards `LateGood` if `remaining == 1`, else `Miss`).
+pub const FRAME_MS: f64 = 1000.0 / 60.0;
+pub const SLIDE_CP_BASE_FRAMES: f64 = 14.0;
+pub const SLIDE_EXT_MAX_FRAMES: f64 = 22.0;
+pub const SLIDE_GH_FRAMES: f64 = 21.0;
+pub const SLIDE_GM_FRAMES: f64 = 25.0;
+pub const SLIDE_GL_FRAMES: f64 = 29.0;
+pub const SLIDE_GOOD_WINDOW: f64 = 36.0 * FRAME_SEC; // +600.00 ms past slide_end
 
 /// Official SDGB_160 Hold / TouchHold head & tail grace periods (`NoteJudge.cs`).
 pub const HOLD_HEAD_GRACE_SEC: f64 = 6.0 * FRAME_SEC; // 100.00 ms
@@ -216,59 +212,63 @@ pub fn judge_touch(delta: f64) -> Option<(Judgment, FastLate)> {
     Some((j, FastLate::Late))
 }
 
-/// Evaluates official SDGB_160 Slide completion timing relative to
-/// `t0 = slide_end - last_wait_time` (`delta_from_t0 = complete_time - t0`) with late
-/// expansion `ext = last_wait_time`.
+/// Evaluates official MajdataPlay Modern Slide completion timing (`SlideBase.Judge` + `NoteLongDrop.cs`)
+/// relative to `JudgeTiming = slide_end - LastWaitTimeSec` (`delta_from_t0 = judge_time - JudgeTiming`).
 pub fn judge_slide(
     delta_from_t0: f64,
     last_wait_time: f64,
     is_break: bool,
     is_ex: bool,
 ) -> (Judgment, FastLate) {
-    let ext = last_wait_time.max(0.0);
+    let ext_sec = last_wait_time.max(0.0);
     if is_ex {
-        return if delta_from_t0 <= SLIDE_GOOD_WINDOW + ext {
+        return if delta_from_t0 <= SLIDE_GOOD_WINDOW + ext_sec {
             (Judgment::CriticalPerfect, FastLate::Exact)
         } else {
             (Judgment::Miss, FastLate::Late)
         };
     }
 
-    if delta_from_t0 < -SLIDE_FAST_GL_WINDOW {
-        // Early completion never misses in official Sinmai -> always Fast Good
-        (Judgment::Good, FastLate::Fast)
-    } else if delta_from_t0 < -SLIDE_FAST_CP_WINDOW {
-        if is_break {
-            let j = if delta_from_t0 >= -SLIDE_FAST_GH_WINDOW {
-                Judgment::GreatHigh
-            } else if delta_from_t0 >= -SLIDE_FAST_GM_WINDOW {
-                Judgment::GreatMid
-            } else {
-                Judgment::GreatLow
-            };
-            (j, FastLate::Fast)
-        } else {
-            (Judgment::GreatHigh, FastLate::Fast)
-        }
-    } else if delta_from_t0 <= SLIDE_LATE_CP_BASE + ext {
-        (Judgment::CriticalPerfect, FastLate::Exact)
-    } else if delta_from_t0 <= SLIDE_LATE_GL_BASE + ext {
-        if is_break {
-            let j = if delta_from_t0 <= SLIDE_LATE_GH_BASE + ext {
-                Judgment::GreatHigh
-            } else if delta_from_t0 <= SLIDE_LATE_GM_BASE + ext {
-                Judgment::GreatMid
-            } else {
-                Judgment::GreatLow
-            };
-            (j, FastLate::Late)
-        } else {
-            (Judgment::GreatHigh, FastLate::Late)
-        }
-    } else if delta_from_t0 <= SLIDE_GOOD_WINDOW + ext {
-        (Judgment::Good, FastLate::Late)
+    let is_fast = delta_from_t0 < 0.0;
+    let fl = if is_fast {
+        FastLate::Fast
     } else {
-        (Judgment::Miss, FastLate::Late)
+        FastLate::Late
+    };
+
+    if !is_fast && delta_from_t0 > SLIDE_GOOD_WINDOW + ext_sec {
+        return (Judgment::Miss, FastLate::Late);
+    }
+
+    let diff_ms = delta_from_t0.abs() * 1000.0;
+    let ext_ms = (ext_sec * 1000.0 / 4.0).min(SLIDE_EXT_MAX_FRAMES * FRAME_MS);
+    let p3_ms = SLIDE_CP_BASE_FRAMES * FRAME_MS + ext_ms;
+    let p1_ms = p3_ms / 3.0;
+    let p2_ms = p3_ms * (2.0 / 3.0);
+
+    if diff_ms <= p1_ms {
+        (Judgment::CriticalPerfect, FastLate::Exact)
+    } else if diff_ms <= p2_ms {
+        if is_break {
+            (Judgment::PerfectHigh, fl)
+        } else {
+            (Judgment::CriticalPerfect, FastLate::Exact)
+        }
+    } else if diff_ms <= p3_ms {
+        if is_break {
+            (Judgment::PerfectLow, fl)
+        } else {
+            (Judgment::CriticalPerfect, FastLate::Exact)
+        }
+    } else if diff_ms <= SLIDE_GH_FRAMES * FRAME_MS {
+        (Judgment::GreatHigh, fl)
+    } else if diff_ms <= SLIDE_GM_FRAMES * FRAME_MS {
+        (Judgment::GreatMid, fl)
+    } else if diff_ms <= SLIDE_GL_FRAMES * FRAME_MS {
+        (Judgment::GreatLow, fl)
+    } else {
+        // Early completion NEVER misses in official maimai DX -> Fast Good; late inside timeout -> Late Good
+        (Judgment::Good, fl)
     }
 }
 

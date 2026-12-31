@@ -988,10 +988,11 @@ class MaiTouchApp {
     byId('valPlaybackSpeed').textContent = `${s.playback_speed.toFixed(2)}x`;
 
     const formatSlideOffset = (ms: number): string => {
-      const steps = ms / 600;
+      const steps = ms / 300;
       if (Math.abs(steps) < 0.01) return '0.0';
       return `${steps > 0 ? '+' : ''}${steps.toFixed(1)}`;
     };
+    s.slide_offset_ms = Math.max(-300, Math.min(300, s.slide_offset_ms));
     byId<HTMLInputElement>('setSlideOffset').value = String(s.slide_offset_ms);
     byId('valSlideOffset').textContent = formatSlideOffset(s.slide_offset_ms);
 
@@ -1312,7 +1313,7 @@ class MaiTouchApp {
       'setSlideOffset',
       'valSlideOffset',
       (v) => {
-        const steps = v / 600;
+        const steps = v / 300;
         if (Math.abs(steps) < 0.01) return '0.0';
         return `${steps > 0 ? '+' : ''}${steps.toFixed(1)}`;
       },

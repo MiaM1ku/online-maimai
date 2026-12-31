@@ -579,21 +579,45 @@ impl SlideSegment {
     }
 }
 
-/// Official Sinmai ordered ITO sensor hit zone (`SlideManager.HitArea`).
-/// Only `A1..A8` (bits 0..7), `B1..B8` (bits 8..15), and `C` (bit 16) are used.
+/// Official Sinmai / MajdataPlay ordered ITO sensor hit zone (`SlideArea`).
+/// Supports `A1..A8` (bits 0..7), `B1..B8` (bits 8..15), `C` (bit 16), and `D1..D8` (bits 17..24, used by WiFi).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SlideHitArea {
-    /// Bitmask of accepted ITO sensors for this checkpoint (`A`, `B`, or `C`).
+    /// Bitmask of accepted ITO sensors for this checkpoint (`IncludedAreas`).
     pub sensor_mask: u64,
-    /// Normalized path progress `0.0..=1.0` cleared when entering this zone.
+    /// Normalized arrow progress `0.0..=1.0` cleared when entering this zone (`ArrowProgressWhenOn / bars`).
     pub push_u: f32,
-    /// Normalized path progress `0.0..=1.0` cleared when leaving this zone.
+    /// Normalized arrow progress `0.0..=1.0` cleared when leaving this zone (`ArrowProgressWhenFinished / bars`).
     pub release_u: f32,
-    /// Official anti-cheese flag: if true, this zone cannot be skipped (e.g. `GrandV` zone 1).
+    /// Official anti-cheese flag (`!IsSkippable`): if true, this zone cannot be skipped until touched.
     pub no_skip: bool,
+    /// Whether this zone is the terminal zone of the slide (completes immediately on press rather than release).
+    #[serde(default)]
+    pub is_last: bool,
 }
 
-/// Precomputed smooth polyline + official ordered ITO sensor HitAreas for a slide track.
+/// Official per-segment `SlideTable` specification for standalone and chained (`ConnectSlide`) slides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlideSegmentSpec {
+    /// Ordered official `SlideArea` hit zones for this segment.
+    pub areas: Vec<SlideHitArea>,
+    /// Official MajdataPlay arrow/bar count (`bars`) for this segment.
+    pub bars: u16,
+    /// Official MajdataPlay Modern `Const` (`lastWaitTime` fraction of this segment's duration).
+    pub const_frac: f32,
+    /// Normalized start arc-length position `0.0..=1.0` along the combined slide polyline.
+    pub seg_start_u: f32,
+    /// Normalized end arc-length position `0.0..=1.0` along the combined slide polyline.
+    pub seg_end_u: f32,
+}
+
+/// Official WiFi (`SlideFan`) `Const` fraction (`lastWaitTime` = `duration * WIFI_SLIDE_CONST`).
+pub const WIFI_SLIDE_CONST: f32 = 0.162_870;
+
+/// Official WiFi (`SlideFan`) bar weight for Star `RotateSpeed` (`NoteLoader.cs`).
+pub const WIFI_BAR_WEIGHT: f32 = 20.0;
+
+/// Precomputed smooth polyline + official 1:1 `SlideTable` HitAreas & per-segment specs for a slide track.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlidePath {
     /// Sampled points along the track (or center lane for WiFi)
@@ -604,25 +628,29 @@ pub struct SlidePath {
     pub total_length: f32,
     /// For WiFi slides, the two outer fan tracks (left and right lanes)
     pub wifi_side_lanes: Option<(Vec<Point2>, Vec<Point2>)>,
-    /// Official SDGB_160 ordered A/B/C ITO sensor hit areas for standard & chained slides
+    /// Flattened ordered ITO sensor hit areas (kept for inspection/legacy tests)
     pub hit_areas: Vec<SlideHitArea>,
-    /// Official SDGB_160 3 independent HitArea lanes for WiFi (`w`) slides: [left, center, right]
+    /// Official per-segment `ConnectSlide` sub-queue specs (len == segments.len())
+    pub segment_specs: Vec<SlideSegmentSpec>,
+    /// Official 3 independent HitArea lanes for WiFi (`w`) slides: [left, center, right]
     pub wifi_hit_lanes: Option<[Vec<SlideHitArea>; 3]>,
-    /// Exact fraction of total arc length spent traversing the final `HitArea` (for `lastWaitTime`)
+    /// Official `Const` fraction of the final segment (or `WIFI_SLIDE_CONST` for WiFi)
     pub last_zone_fraction: f32,
+    /// Total `sum(bars + 1)` bar weight across segments (`20.0` for WiFi), for Star `RotateSpeed`
+    pub total_bar_weight: f32,
     /// Ordered representative points for each HitArea (kept for debug/legacy compatibility)
     pub checkpoints: Vec<Point2>,
-    /// Optional per-segment cumulative normalized arc-length end positions (len == segments.len())
+    /// Per-segment cumulative normalized arc-length end positions (len == segments.len())
     pub segment_end_u: Vec<f32>,
 }
 
 #[inline]
-fn bit_a(idx: u8) -> u64 {
+const fn bit_a(idx: u8) -> u64 {
     1u64 << (idx % 8)
 }
 
 #[inline]
-fn bit_b(idx: u8) -> u64 {
+const fn bit_b(idx: u8) -> u64 {
     1u64 << (8 + (idx % 8))
 }
 
@@ -631,7 +659,49 @@ const fn bit_c() -> u64 {
     1u64 << 16
 }
 
-/// Mirrors a 0-based `A`/`B`/`C` sensor bitmask around Button 1 (`idx = 0`):
+#[inline]
+const fn bit_d(idx: u8) -> u64 {
+    1u64 << (17 + (idx % 8))
+}
+
+#[inline]
+const fn bit_e(idx: u8) -> u64 {
+    1u64 << (25 + (idx % 8))
+}
+
+/// Official MajdataPlay 33-sensor `TOUCH_GROUPS` adjacency bitmask (`NoteLoader.cs`).
+/// Used for BFS connected-component partitioning of simultaneous `TouchGroup` & `TouchHoldGroup`.
+pub fn touch_sensor_neighbors_mask(sensor: u8) -> u64 {
+    if sensor < 8 {
+        // A[i]: { D[i], D[next], E[i], E[next], B[i] }
+        let i = sensor;
+        let next = (i + 1) % 8;
+        bit_d(i) | bit_d(next) | bit_e(i) | bit_e(next) | bit_b(i)
+    } else if sensor < 16 {
+        // B[i]: { E[i], E[next], B[prev], B[next], A[i], C }
+        let i = sensor - 8;
+        let prev = (i + 7) % 8;
+        let next = (i + 1) % 8;
+        bit_e(i) | bit_e(next) | bit_b(prev) | bit_b(next) | bit_a(i) | bit_c()
+    } else if sensor == 16 {
+        // C: { B[0..8] }
+        0xFFu64 << 8
+    } else if sensor < 25 {
+        // D[i]: { A[i], A[prev], E[i] }
+        let i = sensor - 17;
+        let prev = (i + 7) % 8;
+        bit_a(i) | bit_a(prev) | bit_e(i)
+    } else if (sensor as usize) < SENSOR_COUNT {
+        // E[i]: { D[i], A[i], A[prev], B[i], B[prev] }
+        let i = sensor - 25;
+        let prev = (i + 7) % 8;
+        bit_d(i) | bit_a(i) | bit_a(prev) | bit_b(i) | bit_b(prev)
+    } else {
+        0
+    }
+}
+
+/// Mirrors a 0-based `A`/`B`/`C` sensor bitmask around Button 1 (`A1` axis, `idx = 0`):
 /// `0->0, 1<->7, 2<->6, 3<->5, 4->4`, preserving `C`.
 fn mirror_abc_mask_around_0(mask: u64) -> u64 {
     let mut out = mask & bit_c();
@@ -647,8 +717,8 @@ fn mirror_abc_mask_around_0(mask: u64) -> u64 {
     out
 }
 
-/// Rotates a 0-based `A`/`B`/`C` sensor bitmask CW by `offset` (`0..8`), preserving `C`.
-fn rotate_abc_mask(mask: u64, offset: u8) -> u64 {
+/// Rotates any 33-sensor (`A`/`B`/`C`/`D`/`E`) bitmask CW by `offset` (`0..8`), preserving `C`.
+fn rotate_sensor_mask(mask: u64, offset: u8) -> u64 {
     let mut out = mask & bit_c();
     let off = offset % 8;
     for k in 0..8u8 {
@@ -659,16 +729,22 @@ fn rotate_abc_mask(mask: u64, offset: u8) -> u64 {
         if (mask & bit_b(k)) != 0 {
             out |= bit_b(rk);
         }
+        if (mask & bit_d(k)) != 0 {
+            out |= bit_d(rk);
+        }
+        if (mask & bit_e(k)) != 0 {
+            out |= bit_e(rk);
+        }
     }
     out
 }
 
-/// Representative geometric centroid of an `A`/`B`/`C` sensor mask.
+/// Representative geometric centroid of an ITO sensor mask (`A`/`B`/`C`/`D`/`E`).
 fn mask_centroid(mask: u64) -> Point2 {
     let mut sx = 0.0f32;
     let mut sy = 0.0f32;
     let mut cnt = 0.0f32;
-    for s in 0..17u8 {
+    for s in 0..SENSOR_COUNT as u8 {
         if (mask & (1u64 << s)) != 0 {
             let p = sensor_pos(s);
             sx += p.x;
@@ -683,403 +759,827 @@ fn mask_centroid(mask: u64) -> Point2 {
     }
 }
 
-/// Builds raw `(sensor_mask, no_skip)` sequence for a `Straight` segment starting at `start_btn`.
-fn straight_hit_masks(start_btn: u8, end_btn: u8) -> Vec<(u64, bool)> {
-    let rel = (end_btn + 8 - start_btn) % 8;
-    let base: Vec<u64> = match rel {
-        0 => vec![bit_a(0)],
-        1 => vec![bit_a(0), bit_a(1)],
-        2 => vec![bit_a(0), bit_a(1) | bit_b(1), bit_a(2)],
-        3 => vec![bit_a(0), bit_b(1), bit_b(2), bit_a(3)],
-        4 => vec![bit_a(0), bit_b(0), bit_c(), bit_b(4), bit_a(4)],
-        5 => vec![bit_a(0), bit_b(7), bit_b(6), bit_a(5)],
-        6 => vec![bit_a(0), bit_a(7) | bit_b(7), bit_a(6)],
-        _ => vec![bit_a(0), bit_a(7)],
-    };
-    base.into_iter()
-        .map(|m| (rotate_abc_mask(m, start_btn), false))
+#[derive(Debug, Clone, Copy)]
+struct RawTableZone {
+    mask: u64,
+    on: u16,
+    fin: u16,
+    no_skip: bool,
+}
+
+const fn z(mask: u64, on: u16, fin: u16) -> RawTableZone {
+    RawTableZone {
+        mask,
+        on,
+        fin,
+        no_skip: false,
+    }
+}
+
+const fn z_ns(mask: u64, on: u16, fin: u16) -> RawTableZone {
+    RawTableZone {
+        mask,
+        on,
+        fin,
+        no_skip: true,
+    }
+}
+
+// 1-based simai sensor constants (A1..A8, B1..B8, C, D5, D6) for 1:1 readability against SlideTables.cs
+const A1: u64 = bit_a(0);
+const A2: u64 = bit_a(1);
+const A3: u64 = bit_a(2);
+const A4: u64 = bit_a(3);
+const A5: u64 = bit_a(4);
+const A6: u64 = bit_a(5);
+const A7: u64 = bit_a(6);
+const A8: u64 = bit_a(7);
+const B1: u64 = bit_b(0);
+const B2: u64 = bit_b(1);
+const B3: u64 = bit_b(2);
+const B4: u64 = bit_b(3);
+const B5: u64 = bit_b(4);
+const B6: u64 = bit_b(5);
+const B7: u64 = bit_b(6);
+const B8: u64 = bit_b(7);
+const SC: u64 = bit_c();
+const D5: u64 = bit_d(4);
+const D6: u64 = bit_d(5);
+
+#[derive(Debug, Clone, Copy)]
+struct BaseSlideTable {
+    bars: u16,
+    const_frac: f32,
+    zones: &'static [RawTableZone],
+}
+
+// Exact 1:1 official MajdataPlay SlideTables.cs (all 41 shapes, verified against all 42 official prefabs)
+const TBL_CIRCLE2: BaseSlideTable = BaseSlideTable {
+    bars: 7,
+    const_frac: 0.465,
+    zones: &[z_ns(A1, 0, 3), z(A2, 5, 7)],
+};
+const TBL_CIRCLE3: BaseSlideTable = BaseSlideTable {
+    bars: 15,
+    const_frac: 0.233,
+    zones: &[z(A1, 0, 3), z_ns(A2, 7, 11), z(A3, 13, 15)],
+};
+const TBL_CIRCLE4: BaseSlideTable = BaseSlideTable {
+    bars: 23,
+    const_frac: 0.155,
+    zones: &[z(A1, 0, 3), z(A2, 7, 11), z(A3, 14, 19), z(A4, 21, 23)],
+};
+const TBL_CIRCLE5: BaseSlideTable = BaseSlideTable {
+    bars: 31,
+    const_frac: 0.116,
+    zones: &[
+        z(A1, 0, 3),
+        z(A2, 7, 11),
+        z(A3, 14, 19),
+        z(A4, 23, 27),
+        z(A5, 29, 31),
+    ],
+};
+const TBL_CIRCLE6: BaseSlideTable = BaseSlideTable {
+    bars: 39,
+    const_frac: 0.093,
+    zones: &[
+        z(A1, 0, 3),
+        z(A2, 7, 11),
+        z(A3, 14, 19),
+        z(A4, 23, 27),
+        z(A5, 31, 35),
+        z(A6, 37, 39),
+    ],
+};
+const TBL_CIRCLE7: BaseSlideTable = BaseSlideTable {
+    bars: 47,
+    const_frac: 0.078,
+    zones: &[
+        z(A1, 0, 3),
+        z(A2, 7, 11),
+        z(A3, 14, 19),
+        z(A4, 23, 27),
+        z(A5, 31, 35),
+        z(A6, 39, 43),
+        z(A7, 45, 47),
+    ],
+};
+const TBL_CIRCLE8: BaseSlideTable = BaseSlideTable {
+    bars: 55,
+    const_frac: 0.066,
+    zones: &[
+        z(A1, 0, 3),
+        z(A2, 7, 11),
+        z(A3, 14, 19),
+        z(A4, 23, 27),
+        z(A5, 31, 35),
+        z(A6, 39, 43),
+        z(A7, 46, 51),
+        z(A8, 53, 55),
+    ],
+};
+const TBL_CIRCLE1: BaseSlideTable = BaseSlideTable {
+    bars: 63,
+    const_frac: 0.058,
+    zones: &[
+        z(A1, 0, 3),
+        z(A2, 7, 11),
+        z(A3, 14, 19),
+        z(A4, 23, 27),
+        z(A5, 31, 35),
+        z(A6, 39, 43),
+        z(A7, 46, 51),
+        z(A8, 54, 59),
+        z(A1, 61, 63),
+    ],
+};
+
+const TBL_LINE3: BaseSlideTable = BaseSlideTable {
+    bars: 13,
+    const_frac: 0.182,
+    zones: &[z(A1, 0, 3), z_ns(A2 | B2, 6, 9), z(A3, 10, 13)],
+};
+const TBL_LINE4: BaseSlideTable = BaseSlideTable {
+    bars: 18,
+    const_frac: 0.190,
+    zones: &[z(A1, 0, 4), z(B2, 6, 9), z(B3, 11, 14), z(A4, 15, 18)],
+};
+const TBL_LINE5: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.152,
+    zones: &[
+        z(A1, 0, 4),
+        z(B1, 5, 7),
+        z(SC, 10, 12),
+        z(B5, 13, 16),
+        z(A5, 17, 19),
+    ],
+};
+const TBL_LINE6: BaseSlideTable = BaseSlideTable {
+    bars: 18,
+    const_frac: 0.190,
+    zones: &[z(A1, 0, 4), z(B8, 6, 9), z(B7, 11, 14), z(A6, 15, 18)],
+};
+const TBL_LINE7: BaseSlideTable = BaseSlideTable {
+    bars: 13,
+    const_frac: 0.182,
+    zones: &[z(A1, 0, 3), z_ns(A8 | B8, 6, 9), z(A7, 10, 13)],
+};
+
+const TBL_V1: BaseSlideTable = BaseSlideTable {
+    bars: 20,
+    const_frac: 0.185,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B1, 14, 16),
+        z(A1, 17, 19),
+    ],
+};
+const TBL_V2: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.150,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B2, 14, 16),
+        z(A2, 17, 19),
+    ],
+};
+const TBL_V3: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.158,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B3, 14, 16),
+        z(A3, 17, 19),
+    ],
+};
+const TBL_V4: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.158,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B4, 14, 16),
+        z(A4, 17, 19),
+    ],
+};
+const TBL_V6: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.158,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B6, 14, 16),
+        z(A6, 17, 19),
+    ],
+};
+const TBL_V7: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.158,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B7, 14, 16),
+        z(A7, 17, 19),
+    ],
+};
+const TBL_V8: BaseSlideTable = BaseSlideTable {
+    bars: 19,
+    const_frac: 0.154,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 8, 13),
+        z(B8, 14, 16),
+        z(A8, 17, 19),
+    ],
+};
+
+const TBL_PPQQ1: BaseSlideTable = BaseSlideTable {
+    bars: 35,
+    const_frac: 0.065,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 10, 13),
+        z(B4, 15, 17),
+        z(A3, 21, 26),
+        z(A2, 29, 32),
+        z(A1, 33, 35),
+    ],
+};
+const TBL_PPQQ2: BaseSlideTable = BaseSlideTable {
+    bars: 28,
+    const_frac: 0.086,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 20, 25),
+        z(A2, 26, 28),
+    ],
+};
+const TBL_PPQQ3: BaseSlideTable = BaseSlideTable {
+    bars: 22,
+    const_frac: 0.157,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 4, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 19, 22),
+    ],
+};
+const TBL_PPQQ4: BaseSlideTable = BaseSlideTable {
+    bars: 49,
+    const_frac: 0.065,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 20, 25),
+        z(A2, 28, 33),
+        z(B1, 34, 37),
+        z(SC, 39, 43),
+        z(B4, 44, 46),
+        z(A4, 47, 49),
+    ],
+};
+const TBL_PPQQ5: BaseSlideTable = BaseSlideTable {
+    bars: 49,
+    const_frac: 0.065,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 20, 25),
+        z(A2, 28, 33),
+        z(B1, 34, 37),
+        z(SC, 39, 43),
+        z(B5, 44, 46),
+        z(A5, 47, 49),
+    ],
+};
+const TBL_PPQQ6: BaseSlideTable = BaseSlideTable {
+    bars: 48,
+    const_frac: 0.067,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 20, 25),
+        z(A2, 28, 33),
+        z(B1, 34, 37),
+        z(SC | B8, 38, 40),
+        z(B7 | B6, 42, 44),
+        z(A6, 46, 48),
+    ],
+};
+const TBL_PPQQ7: BaseSlideTable = BaseSlideTable {
+    bars: 46,
+    const_frac: 0.079,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 20, 25),
+        z(A2, 28, 33),
+        z(B1, 34, 37),
+        z(B8, 38, 42),
+        z(A7, 43, 46),
+    ],
+};
+const TBL_PPQQ8: BaseSlideTable = BaseSlideTable {
+    bars: 41,
+    const_frac: 0.0626,
+    zones: &[
+        z(A1, 0, 3),
+        z(B1, 5, 7),
+        z(SC, 9, 13),
+        z(B4, 14, 17),
+        z(A3, 20, 25),
+        z(A2, 28, 33),
+        z(B1 | A1, 35, 37),
+        z(A8, 38, 41),
+    ],
+};
+
+const TBL_L2: BaseSlideTable = BaseSlideTable {
+    bars: 32,
+    const_frac: 0.100,
+    zones: &[
+        z(A1, 0, 3),
+        z_ns(B8 | A8, 6, 10),
+        z(A7, 12, 19),
+        z(B8, 21, 24),
+        z(B1, 25, 28),
+        z(A2, 29, 32),
+    ],
+};
+const TBL_L3: BaseSlideTable = BaseSlideTable {
+    bars: 34,
+    const_frac: 0.104,
+    zones: &[
+        z(A1, 0, 3),
+        z_ns(B8 | A8, 6, 10),
+        z(A7, 12, 18),
+        z(B7, 20, 22),
+        z(SC, 25, 27),
+        z(B3, 28, 31),
+        z(A3, 32, 34),
+    ],
+};
+const TBL_L4: BaseSlideTable = BaseSlideTable {
+    bars: 32,
+    const_frac: 0.098,
+    zones: &[
+        z(A1, 0, 3),
+        z_ns(B8 | A8, 6, 10),
+        z(A7, 12, 19),
+        z(B6, 21, 24),
+        z(B5, 25, 28),
+        z(A4, 29, 32),
+    ],
+};
+const TBL_L5: BaseSlideTable = BaseSlideTable {
+    bars: 28,
+    const_frac: 0.105,
+    zones: &[
+        z(A1, 0, 3),
+        z_ns(B8 | A8, 6, 10),
+        z(A7, 12, 18),
+        z_ns(B6 | A6, 21, 24),
+        z(A5, 27, 28),
+    ],
+};
+
+const TBL_S: BaseSlideTable = BaseSlideTable {
+    bars: 30,
+    const_frac: 0.130,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 7, 9),
+        z(B7, 10, 12),
+        z(SC, 14, 17),
+        z(B3, 19, 21),
+        z(B4, 22, 25),
+        z(A5, 27, 30),
+    ],
+};
+
+const TBL_PQ1: BaseSlideTable = BaseSlideTable {
+    bars: 33,
+    const_frac: 0.095,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 11),
+        z(B6, 12, 14),
+        z(B5, 15, 17),
+        z(B4, 19, 21),
+        z(B3, 22, 24),
+        z(B2, 25, 29),
+        z(A1, 30, 33),
+    ],
+};
+const TBL_PQ2: BaseSlideTable = BaseSlideTable {
+    bars: 30,
+    const_frac: 0.112,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 11),
+        z(B6, 12, 14),
+        z(B5, 16, 18),
+        z(B4, 19, 21),
+        z(B3, 22, 26),
+        z(A2, 27, 30),
+    ],
+};
+const TBL_PQ3: BaseSlideTable = BaseSlideTable {
+    bars: 27,
+    const_frac: 0.125,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 11),
+        z(B6, 12, 14),
+        z(B5, 16, 18),
+        z(B4, 20, 23),
+        z(A3, 25, 27),
+    ],
+};
+const TBL_PQ4: BaseSlideTable = BaseSlideTable {
+    bars: 24,
+    const_frac: 0.139,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 11),
+        z(B6, 12, 14),
+        z(B5, 16, 20),
+        z(A4, 22, 24),
+    ],
+};
+const TBL_PQ5: BaseSlideTable = BaseSlideTable {
+    bars: 21,
+    const_frac: 0.160,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 12),
+        z(B6, 14, 17),
+        z(A5, 19, 21),
+    ],
+};
+const TBL_PQ6: BaseSlideTable = BaseSlideTable {
+    bars: 42,
+    const_frac: 0.080,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 11),
+        z(B6, 13, 15),
+        z(B5, 16, 18),
+        z(B4, 19, 21),
+        z(B3, 22, 24),
+        z(B2, 25, 27),
+        z(B1, 28, 30),
+        z(B8, 31, 33),
+        z(B7, 35, 38),
+        z(A6, 40, 42),
+    ],
+};
+const TBL_PQ7: BaseSlideTable = BaseSlideTable {
+    bars: 40,
+    const_frac: 0.084,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 7, 9),
+        z(B7, 10, 12),
+        z(B6, 13, 15),
+        z(B5, 16, 18),
+        z(B4, 20, 22),
+        z(B3, 23, 25),
+        z(B2, 26, 28),
+        z(B1, 30, 32),
+        z(B8, 33, 36),
+        z(A7, 37, 40),
+    ],
+};
+const TBL_PQ8: BaseSlideTable = BaseSlideTable {
+    bars: 36,
+    const_frac: 0.0895,
+    zones: &[
+        z(A1, 0, 4),
+        z(B8, 5, 8),
+        z(B7, 9, 11),
+        z(B6, 12, 14),
+        z(B5, 15, 17),
+        z(B4, 19, 21),
+        z(B3, 22, 24),
+        z(B2, 25, 27),
+        z(B1, 28, 32),
+        z(A8, 33, 36),
+    ],
+};
+
+// Fallback tables for non-standard adjacent straight slides (`line2`, `line8`, degenerate `line1`)
+const TBL_LINE2_FALLBACK: BaseSlideTable = BaseSlideTable {
+    bars: 7,
+    const_frac: 0.465,
+    zones: &[z_ns(A1, 0, 3), z(A2, 5, 7)],
+};
+const TBL_LINE8_FALLBACK: BaseSlideTable = BaseSlideTable {
+    bars: 7,
+    const_frac: 0.465,
+    zones: &[z_ns(A1, 0, 3), z(A8, 5, 7)],
+};
+const TBL_LINE1_FALLBACK: BaseSlideTable = BaseSlideTable {
+    bars: 7,
+    const_frac: 0.465,
+    zones: &[z(A1, 0, 7)],
+};
+
+#[inline]
+const fn mirror_rel1(k: u8) -> u8 {
+    if k == 1 {
+        1
+    } else {
+        10 - k
+    }
+}
+
+fn circle_table_by_rel1(rel1: u8) -> &'static BaseSlideTable {
+    match rel1 {
+        1 => &TBL_CIRCLE1,
+        2 => &TBL_CIRCLE2,
+        3 => &TBL_CIRCLE3,
+        4 => &TBL_CIRCLE4,
+        5 => &TBL_CIRCLE5,
+        6 => &TBL_CIRCLE6,
+        7 => &TBL_CIRCLE7,
+        _ => &TBL_CIRCLE8,
+    }
+}
+
+fn line_table_by_rel1(rel1: u8) -> &'static BaseSlideTable {
+    match rel1 {
+        1 => &TBL_LINE1_FALLBACK,
+        2 => &TBL_LINE2_FALLBACK,
+        3 => &TBL_LINE3,
+        4 => &TBL_LINE4,
+        5 => &TBL_LINE5,
+        6 => &TBL_LINE6,
+        7 => &TBL_LINE7,
+        _ => &TBL_LINE8_FALLBACK,
+    }
+}
+
+fn v_table_by_rel1(rel1: u8) -> &'static BaseSlideTable {
+    match rel1 {
+        1 => &TBL_V1,
+        2 => &TBL_V2,
+        3 => &TBL_V3,
+        4 => &TBL_V4,
+        5 => &TBL_LINE5,
+        6 => &TBL_V6,
+        7 => &TBL_V7,
+        _ => &TBL_V8,
+    }
+}
+
+fn pq_table_by_rel1(rel1: u8) -> &'static BaseSlideTable {
+    match rel1 {
+        1 => &TBL_PQ1,
+        2 => &TBL_PQ2,
+        3 => &TBL_PQ3,
+        4 => &TBL_PQ4,
+        5 => &TBL_PQ5,
+        6 => &TBL_PQ6,
+        7 => &TBL_PQ7,
+        _ => &TBL_PQ8,
+    }
+}
+
+fn ppqq_table_by_rel1(rel1: u8) -> &'static BaseSlideTable {
+    match rel1 {
+        1 => &TBL_PPQQ1,
+        2 => &TBL_PPQQ2,
+        3 => &TBL_PPQQ3,
+        4 => &TBL_PPQQ4,
+        5 => &TBL_PPQQ5,
+        6 => &TBL_PPQQ6,
+        7 => &TBL_PPQQ7,
+        _ => &TBL_PPQQ8,
+    }
+}
+
+fn l_table_by_rel1(rel1: u8) -> Option<&'static BaseSlideTable> {
+    match rel1 {
+        2 => Some(&TBL_L2),
+        3 => Some(&TBL_L3),
+        4 => Some(&TBL_L4),
+        5 => Some(&TBL_L5),
+        _ => None,
+    }
+}
+
+fn instantiate_table(table: &BaseSlideTable, start_btn: u8, is_mirror: bool) -> (Vec<SlideHitArea>, u16, f32) {
+    let inv_bars = 1.0 / (table.bars.max(1) as f32);
+    let areas = table
+        .zones
+        .iter()
+        .map(|rz| {
+            let m0 = if is_mirror {
+                mirror_abc_mask_around_0(rz.mask)
+            } else {
+                rz.mask
+            };
+            let mask = rotate_sensor_mask(m0, start_btn);
+            SlideHitArea {
+                sensor_mask: mask,
+                push_u: (rz.on as f32 * inv_bars).clamp(0.0, 1.0),
+                release_u: (rz.fin as f32 * inv_bars).clamp(0.0, 1.0),
+                no_skip: rz.no_skip,
+                is_last: false,
+            }
+        })
+        .collect();
+    (areas, table.bars, table.const_frac)
+}
+
+/// Instantiates the exact official MajdataPlay `SlideTable` (`areas`, `bars`, `const_frac`)
+/// for any `SlideSegment`.
+pub fn segment_slide_table(seg: SlideSegment) -> (Vec<SlideHitArea>, u16, f32) {
+    let s = seg.start_btn % 8;
+    let e = seg.end_btn % 8;
+    let rel1 = ((e + 8 - s) % 8) + 1; // 1..=8
+
+    match seg.shape {
+        SlideShape::Straight => instantiate_table(line_table_by_rel1(rel1), s, false),
+        SlideShape::ArcShort => {
+            if rel1 <= 5 {
+                instantiate_table(circle_table_by_rel1(rel1), s, false)
+            } else {
+                instantiate_table(circle_table_by_rel1(mirror_rel1(rel1)), s, true)
+            }
+        }
+        SlideShape::ArcRight => {
+            if is_top_half(s) {
+                instantiate_table(circle_table_by_rel1(rel1), s, false)
+            } else {
+                instantiate_table(circle_table_by_rel1(mirror_rel1(rel1)), s, true)
+            }
+        }
+        SlideShape::ArcLeft => {
+            if !is_top_half(s) {
+                instantiate_table(circle_table_by_rel1(rel1), s, false)
+            } else {
+                instantiate_table(circle_table_by_rel1(mirror_rel1(rel1)), s, true)
+            }
+        }
+        SlideShape::CenterV => instantiate_table(v_table_by_rel1(rel1), s, false),
+        SlideShape::LoopCCW => instantiate_table(pq_table_by_rel1(rel1), s, false),
+        SlideShape::LoopCW => instantiate_table(pq_table_by_rel1(mirror_rel1(rel1)), s, true),
+        SlideShape::GrandLoopCCW => instantiate_table(ppqq_table_by_rel1(rel1), s, false),
+        SlideShape::GrandLoopCW => {
+            instantiate_table(ppqq_table_by_rel1(mirror_rel1(rel1)), s, true)
+        }
+        SlideShape::ThunderS => instantiate_table(&TBL_S, s, false),
+        SlideShape::ThunderZ => instantiate_table(&TBL_S, s, true),
+        SlideShape::GrandV => {
+            let mid = seg.mid_btn.unwrap_or((s + 2) % 8) % 8;
+            let turn1 = ((mid + 8 - s) % 8) + 1;
+            if turn1 == 7 {
+                if let Some(tbl) = l_table_by_rel1(rel1) {
+                    return instantiate_table(tbl, s, false);
+                }
+            } else if turn1 == 3 {
+                if let Some(tbl) = l_table_by_rel1(mirror_rel1(rel1)) {
+                    return instantiate_table(tbl, s, true);
+                }
+            }
+            // Fallback for non-standard custom `V`: concatenate Straight(start->mid) + Straight(mid->end)
+            let (mut a1, b1, _) = segment_slide_table(SlideSegment {
+                shape: SlideShape::Straight,
+                start_btn: s,
+                end_btn: mid,
+                mid_btn: None,
+            });
+            let (a2, b2, c2) = segment_slide_table(SlideSegment {
+                shape: SlideShape::Straight,
+                start_btn: mid,
+                end_btn: e,
+                mid_btn: None,
+            });
+            let total_bars = (b1 + b2).max(1);
+            let f1 = b1 as f32 / total_bars as f32;
+            let f2 = b2 as f32 / total_bars as f32;
+            for a in &mut a1 {
+                a.push_u *= f1;
+                a.release_u *= f1;
+            }
+            let skip_first = !a1.is_empty() && !a2.is_empty() && a1.last().unwrap().sensor_mask == a2[0].sensor_mask;
+            for a in a2.into_iter().skip(if skip_first { 1 } else { 0 }) {
+                a1.push(SlideHitArea {
+                    sensor_mask: a.sensor_mask,
+                    push_u: (f1 + a.push_u * f2).clamp(0.0, 1.0),
+                    release_u: (f1 + a.release_u * f2).clamp(0.0, 1.0),
+                    no_skip: a.no_skip,
+                    is_last: false,
+                });
+            }
+            (a1, total_bars, (c2 * f2).clamp(0.05, 0.45))
+        }
+        SlideShape::Wifi => {
+            // Center lane reference (WiFi uses `build_wifi_hit_lanes` for its 3 independent lanes)
+            let inv = 1.0 / 11.0;
+            let areas = vec![
+                SlideHitArea {
+                    sensor_mask: rotate_sensor_mask(A1, s),
+                    push_u: 0.0,
+                    release_u: 0.0,
+                    no_skip: false,
+                    is_last: false,
+                },
+                SlideHitArea {
+                    sensor_mask: rotate_sensor_mask(B1, s),
+                    push_u: 2.0 * inv,
+                    release_u: 2.0 * inv,
+                    no_skip: false,
+                    is_last: false,
+                },
+                SlideHitArea {
+                    sensor_mask: SC,
+                    push_u: 4.0 * inv,
+                    release_u: 4.0 * inv,
+                    no_skip: false,
+                    is_last: false,
+                },
+                SlideHitArea {
+                    sensor_mask: rotate_sensor_mask(A5 | B5, s),
+                    push_u: 7.0 * inv,
+                    release_u: 7.0 * inv,
+                    no_skip: false,
+                    is_last: true,
+                },
+            ];
+            (areas, 11, WIFI_SLIDE_CONST)
+        }
+    }
+}
+
+/// Returns `(sensor_mask, no_skip)` sequence for a single `SlideSegment` (helper for tests/diagnostics).
+pub fn segment_hit_masks(seg: SlideSegment) -> Vec<(u64, bool)> {
+    segment_slide_table(seg)
+        .0
+        .into_iter()
+        .map(|a| (a.sensor_mask, a.no_skip))
         .collect()
 }
 
-/// Official SDGB_160 `U_Curve` (`p` = CCW) base hit masks from button 1 (`btn = 0`).
-fn u_curve_ccw_base(rel: u8) -> Vec<u64> {
-    match rel % 8 {
-        4 => vec![bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_a(4)],
-        3 => vec![bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_a(3)],
-        2 => vec![
-            bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_b(3), bit_a(2),
-        ],
-        1 => vec![
-            bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_b(3), bit_b(2), bit_a(1),
-        ],
-        0 => vec![
-            bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_b(3), bit_b(2), bit_b(1),
-            bit_a(0),
-        ],
-        7 => vec![
-            bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_b(3), bit_b(2), bit_b(1),
-            bit_b(0), bit_a(7),
-        ],
-        6 => vec![
-            bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_b(3), bit_b(2), bit_b(1),
-            bit_b(0), bit_b(7), bit_a(6),
-        ],
-        // rel == 5 (`1p6`, full extra CCW turn, 12 zones)
-        _ => vec![
-            bit_a(0), bit_b(7), bit_b(6), bit_b(5), bit_b(4), bit_b(3), bit_b(2), bit_b(1),
-            bit_b(0), bit_b(7), bit_b(6), bit_a(5),
-        ],
-    }
-}
-
-/// Official SDGB_160 `CUP_Curve` (`pp` = CCW) base hit masks from button 1 (`btn = 0`).
-fn cup_curve_ccw_base(rel: u8) -> Vec<u64> {
-    match rel % 8 {
-        2 => vec![bit_a(0), bit_b(0), bit_c(), bit_b(3) | bit_b(2), bit_a(2)],
-        1 => vec![bit_a(0), bit_b(0), bit_c(), bit_b(3), bit_a(2), bit_a(1)],
-        0 => vec![
-            bit_a(0), bit_b(0), bit_c(), bit_b(3), bit_a(2), bit_a(1), bit_a(0),
-        ],
-        7 => vec![
-            bit_a(0),
-            bit_b(0),
-            bit_c(),
-            bit_b(3),
-            bit_a(2),
-            bit_a(1),
-            bit_a(0) | bit_b(0),
-            bit_a(7),
-        ],
-        6 => vec![
-            bit_a(0), bit_b(0), bit_c(), bit_b(3), bit_a(2), bit_a(1), bit_b(0), bit_b(7),
-            bit_a(6),
-        ],
-        5 => vec![
-            bit_a(0), bit_b(0), bit_c(), bit_b(3), bit_a(2), bit_a(1), bit_b(0), bit_c(),
-            bit_b(5), bit_a(5),
-        ],
-        4 => vec![
-            bit_a(0), bit_b(0), bit_c(), bit_b(3), bit_a(2), bit_a(1), bit_b(0), bit_c(),
-            bit_b(4), bit_a(4),
-        ],
-        // rel == 3 (`1pp4`, 10 zones)
-        _ => vec![
-            bit_a(0), bit_b(0), bit_c(), bit_b(3), bit_a(2), bit_a(1), bit_b(0), bit_c(),
-            bit_b(3), bit_a(3),
-        ],
-    }
-}
-
-/// Builds the official SDGB_160 `(sensor_mask, no_skip)` sequence for a single `SlideSegment`.
-pub fn segment_hit_masks(seg: SlideSegment) -> Vec<(u64, bool)> {
-    let s = seg.start_btn % 8;
-    let e = seg.end_btn % 8;
-    match seg.shape {
-        SlideShape::Straight => straight_hit_masks(s, e),
-        SlideShape::ArcShort => {
-            let cw_steps = (e + 8 - s) % 8;
-            let ccw = cw_steps > 4;
-            circle_hit_masks(s, e, ccw)
-        }
-        SlideShape::ArcLeft => circle_hit_masks(s, e, is_top_half(s)),
-        SlideShape::ArcRight => circle_hit_masks(s, e, !is_top_half(s)),
-        SlideShape::CenterV => {
-            vec![
-                (bit_a(s), false),
-                (bit_b(s), false),
-                (bit_c(), false),
-                (bit_b(e), false),
-                (bit_a(e), false),
-            ]
-        }
-        SlideShape::GrandV => {
-            let mid = seg.mid_btn.unwrap_or((s + 2) % 8) % 8;
-            let mut leg1 = straight_hit_masks(s, mid);
-            // Official anti-cheese (`IsExtraSlideCheck`): GrandV zone 1 (between start and vertex)
-            // cannot be skipped before reaching the vertex `A<mid>`.
-            if leg1.len() >= 3 {
-                leg1[1].1 = true;
-            }
-            let leg2 = straight_hit_masks(mid, e);
-            if !leg1.is_empty() && !leg2.is_empty() && leg1.last().unwrap().0 == leg2[0].0 {
-                leg1.extend_from_slice(&leg2[1..]);
-            } else {
-                leg1.extend_from_slice(&leg2);
-            }
-            leg1
-        }
-        SlideShape::LoopCCW => {
-            let rel = (e + 8 - s) % 8;
-            u_curve_ccw_base(rel)
-                .into_iter()
-                .map(|m| (rotate_abc_mask(m, s), false))
-                .collect()
-        }
-        SlideShape::LoopCW => {
-            let rel_cw = (s + 8 - e) % 8;
-            u_curve_ccw_base(rel_cw)
-                .into_iter()
-                .map(|m| (rotate_abc_mask(mirror_abc_mask_around_0(m), s), false))
-                .collect()
-        }
-        SlideShape::GrandLoopCCW => {
-            let rel = (e + 8 - s) % 8;
-            cup_curve_ccw_base(rel)
-                .into_iter()
-                .map(|m| (rotate_abc_mask(m, s), false))
-                .collect()
-        }
-        SlideShape::GrandLoopCW => {
-            let rel_cw = (s + 8 - e) % 8;
-            cup_curve_ccw_base(rel_cw)
-                .into_iter()
-                .map(|m| (rotate_abc_mask(mirror_abc_mask_around_0(m), s), false))
-                .collect()
-        }
-        SlideShape::ThunderS => {
-            // 1s5: A1 -> B8 -> B7 -> C -> B3 -> B4 -> A5
-            let mut base = [
-                bit_a(0),
-                bit_b(7),
-                bit_b(6),
-                bit_c(),
-                bit_b(2),
-                bit_b(3),
-                bit_a((e + 8 - s) % 8),
-            ];
-            if (e + 8 - s) % 8 == 4 {
-                base[6] = bit_a(4);
-            }
-            base.into_iter()
-                .map(|m| (rotate_abc_mask(m, s), false))
-                .collect()
-        }
-        SlideShape::ThunderZ => {
-            // 1z5: A1 -> B2 -> B3 -> C -> B7 -> B6 -> A5 (exact mirror of 1s5)
-            let mut base = [
-                bit_a(0),
-                bit_b(1),
-                bit_b(2),
-                bit_c(),
-                bit_b(6),
-                bit_b(5),
-                bit_a((e + 8 - s) % 8),
-            ];
-            if (e + 8 - s) % 8 == 4 {
-                base[6] = bit_a(4);
-            }
-            base.into_iter()
-                .map(|m| (rotate_abc_mask(m, s), false))
-                .collect()
-        }
-        SlideShape::Wifi => {
-            // Center lane for SlideHitArea list: A1 -> B1 -> C -> [B5, A5]
-            vec![
-                (bit_a(s), false),
-                (bit_b(s), false),
-                (bit_c(), false),
-                (bit_b(e) | bit_a(e), false),
-            ]
-        }
-    }
-}
-
-fn circle_hit_masks(start_btn: u8, end_btn: u8, ccw: bool) -> Vec<(u64, bool)> {
-    let mut out = Vec::new();
-    if ccw {
-        let mut steps = (start_btn + 8 - end_btn) % 8;
-        if steps == 0 {
-            steps = 8;
-        }
-        for k in 0..=steps {
-            out.push((bit_a((start_btn + 8 - (k % 8)) % 8), false));
-        }
-    } else {
-        let mut steps = (end_btn + 8 - start_btn) % 8;
-        if steps == 0 {
-            steps = 8;
-        }
-        for k in 0..=steps {
-            out.push((bit_a((start_btn + k) % 8), false));
-        }
-    }
-    out
-}
-
-/// Official SDGB_160 3 independent WiFi (`SlideFan`) sensor lanes:
-/// - Lane 0 (CCW/left side `(end + 1) % 8`, e.g. B6 for `1w5`): `A1 -> B8 -> B7 -> A6`
-/// - Lane 1 (Center `end`, e.g. B5 for `1w5`): `A1 -> B1 -> C -> [B5, A5]`
-/// - Lane 2 (CW/right side `(end + 7) % 8`, e.g. B4 for `1w5`): `A1 -> B2 -> B3 -> A4`
+/// Official MajdataPlay `WIFISLIDE_JUDGE_QUEUE` (Modern, `bars = 11`, `Const = 0.162870`):
+/// - Lane 0 (`Left`):   `A1(0/0) -> B8(2/2) -> B7(4/4) -> A6|D6(7/7, isLast)`
+/// - Lane 1 (`Center`): `A1(0/0) -> B1(2/2) -> C(4/4)  -> A5|B5(7/7, isLast)`
+/// - Lane 2 (`Right`):  `A1(0/0) -> B2(2/2) -> B3(4/4) -> A4|D5(7/7, isLast)`
 fn build_wifi_hit_lanes(seg: SlideSegment) -> [Vec<SlideHitArea>; 3] {
     let s = seg.start_btn % 8;
-    let e = seg.end_btn % 8;
-    let left_end = (e + 1) % 8;
-    let right_end = (e + 7) % 8;
-    let lane_left_masks = [
-        bit_a(s),
-        bit_b((s + 7) % 8) | bit_b(s),
-        bit_b((s + 6) % 8) | bit_b(left_end),
-        bit_a(left_end) | bit_b(left_end),
-    ];
-    let lane_center_masks = [bit_a(s), bit_b(s), bit_c(), bit_b(e) | bit_a(e)];
-    let lane_right_masks = [
-        bit_a(s),
-        bit_b((s + 1) % 8) | bit_b(s),
-        bit_b((s + 2) % 8) | bit_b(right_end),
-        bit_a(right_end) | bit_b(right_end),
-    ];
+    let inv = 1.0 / 11.0;
 
     let make_lane = |masks: [u64; 4]| -> Vec<SlideHitArea> {
-        // WiFi 4-zone push/release u boundaries along the fan
-        let push_us = [0.0f32, 0.22, 0.50, 0.78];
-        let rel_us = [0.18f32, 0.44, 0.72, 1.0];
+        let progs = [0.0f32, 2.0 * inv, 4.0 * inv, 7.0 * inv];
         (0..4)
             .map(|k| SlideHitArea {
-                sensor_mask: masks[k],
-                push_u: push_us[k],
-                release_u: rel_us[k],
+                sensor_mask: rotate_sensor_mask(masks[k], s),
+                push_u: progs[k],
+                release_u: progs[k],
                 no_skip: false,
+                is_last: k == 3,
             })
             .collect()
     };
 
     [
-        make_lane(lane_left_masks),
-        make_lane(lane_center_masks),
-        make_lane(lane_right_masks),
+        make_lane([A1, B8, B7, A6 | D6]),
+        make_lane([A1, B1, SC, A5 | B5]),
+        make_lane([A1, B2, B3, A4 | D5]),
     ]
-}
-
-/// Assigns monotonic `(push_u, release_u)` arc-length fractions to an ordered list of HitAreas
-/// along a sampled polyline `(points, cum_lengths, total_length)`.
-fn assign_hit_area_progress(
-    raw: &[(u64, bool)],
-    points: &[Point2],
-    cum_lengths: &[f32],
-    total_length: f32,
-) -> (Vec<SlideHitArea>, f32) {
-    let n = raw.len();
-    if n == 0 {
-        return (Vec::new(), 0.15);
-    }
-    if n == 1 {
-        return (
-            vec![SlideHitArea {
-                sensor_mask: raw[0].0,
-                push_u: 0.0,
-                release_u: 1.0,
-                no_skip: raw[0].1,
-            }],
-            0.25,
-        );
-    }
-
-    let p_len = points.len();
-    let inv_len = 1.0 / total_length.max(1e-4);
-
-    // Precompute sensor mask at every polyline sample once
-    let sample_masks: Vec<u64> = points
-        .iter()
-        .map(|p| hit_test_inner_sensors(p.x, p.y, 0.04))
-        .collect();
-
-    // Find monotonic center index along polyline for each HitArea[k]
-    let mut center_u = vec![0.0f32; n];
-    center_u[0] = 0.0;
-    center_u[n - 1] = 1.0;
-
-    let mut cursor = 0usize;
-    for k in 1..(n - 1) {
-        let mask = raw[k].0;
-        let expected_idx = ((k as f32 / (n - 1) as f32) * (p_len - 1) as f32).round() as usize;
-        // Constrain search window around cursor..expected_idx+margin so multi-pass loops (`1p6`, `1pp5`)
-        // pick the exact chronological pass through repeated sensors!
-        let max_jump = ((p_len as f32 / (n - 1) as f32) * 2.2).ceil().max(8.0) as usize;
-        let search_start = cursor.min(p_len.saturating_sub(1));
-        let search_end = (search_start + max_jump)
-            .max(expected_idx + 4)
-            .min(p_len.saturating_sub(1));
-
-        // 1. Prefer contiguous run of samples actually inside `mask`
-        let mut first_hit: Option<usize> = None;
-        let mut last_hit: Option<usize> = None;
-        for j in search_start..=search_end {
-            if (sample_masks[j] & mask) != 0 {
-                if first_hit.is_none() {
-                    first_hit = Some(j);
-                }
-                last_hit = Some(j);
-            } else if first_hit.is_some() {
-                break;
-            }
-        }
-
-        let best_idx = if let (Some(a), Some(b)) = (first_hit, last_hit) {
-            (a + b) / 2
-        } else {
-            // 2. Fallback: closest sample in window to sensor centroid
-            let c = mask_centroid(mask);
-            let mut bi = expected_idx.clamp(search_start, search_end);
-            let mut bd2 = f32::MAX;
-            for j in search_start..=search_end {
-                let d2 = points[j].dist_sq(c);
-                if d2 < bd2 {
-                    bd2 = d2;
-                    bi = j;
-                }
-            }
-            bi
-        };
-
-        cursor = best_idx.max(cursor);
-        let u = (cum_lengths[cursor] * inv_len).clamp(center_u[k - 1], 0.98);
-        center_u[k] = u;
-    }
-
-    // Ensure strictly non-decreasing & smoothly separated center_u
-    for k in 1..(n - 1) {
-        if center_u[k] <= center_u[k - 1] + 1e-4 {
-            let fallback = (k as f32) / ((n - 1) as f32);
-            center_u[k] = fallback.max(center_u[k - 1] + 0.01).min(0.98);
-        }
-    }
-
-    // Compute exact entry into final HitArea by walking backwards from the end of the polyline
-    let last_mask = raw[n - 1].0;
-    let mut enter_last_idx = p_len.saturating_sub(1);
-    while enter_last_idx > 0 && (sample_masks[enter_last_idx - 1] & last_mask) != 0 {
-        enter_last_idx -= 1;
-    }
-    let last_enter_u = if enter_last_idx < p_len.saturating_sub(1) {
-        cum_lengths[enter_last_idx] * inv_len
-    } else {
-        (center_u[n - 2] + 1.0) * 0.5
-    };
-    let last_zone_fraction = (1.0 - last_enter_u).clamp(0.05, 0.42);
-
-    let mut areas = Vec::with_capacity(n);
-    for k in 0..n {
-        let push_u = if k == 0 {
-            0.0
-        } else if k == n - 1 {
-            last_enter_u.clamp(center_u[k - 1], 0.98)
-        } else {
-            ((center_u[k - 1] + center_u[k]) * 0.5).clamp(0.0, 0.98)
-        };
-        let release_u = if k + 1 == n {
-            1.0
-        } else {
-            ((center_u[k] + center_u[k + 1]) * 0.5).clamp(push_u, 1.0)
-        };
-        areas.push(SlideHitArea {
-            sensor_mask: raw[k].0,
-            push_u,
-            release_u,
-            no_skip: raw[k].1,
-        });
-    }
-
-    (areas, last_zone_fraction)
 }
 
 impl SlidePath {
@@ -1087,8 +1587,8 @@ impl SlidePath {
         let mut points: Vec<Point2> = Vec::new();
         let mut wifi_side_lanes = None;
         let mut wifi_hit_lanes = None;
-        let mut combined_masks: Vec<(u64, bool)> = Vec::new();
         let mut seg_point_ends: Vec<usize> = Vec::with_capacity(segments.len());
+        let mut raw_specs: Vec<(Vec<SlideHitArea>, u16, f32)> = Vec::with_capacity(segments.len());
 
         for (seg_idx, seg) in segments.iter().enumerate() {
             let seg_pts = sample_segment(*seg);
@@ -1108,16 +1608,7 @@ impl SlidePath {
             }
             seg_point_ends.push(points.len().saturating_sub(1));
 
-            // Concatenate official HitAreas, deduplicating the shared junction `A<joint>`
-            let seg_masks = segment_hit_masks(*seg);
-            if !combined_masks.is_empty()
-                && !seg_masks.is_empty()
-                && combined_masks.last().unwrap().0 == seg_masks[0].0
-            {
-                combined_masks.extend_from_slice(&seg_masks[1..]);
-            } else {
-                combined_masks.extend_from_slice(&seg_masks);
-            }
+            raw_specs.push(segment_slide_table(*seg));
         }
 
         if points.len() < 2 {
@@ -1147,8 +1638,100 @@ impl SlidePath {
             .map(|&idx| (cum_lengths[idx.min(cum_lengths.len() - 1)] / total_length).clamp(0.0, 1.0))
             .collect();
 
-        let (hit_areas, last_zone_fraction) =
-            assign_hit_area_progress(&combined_masks, &points, &cum_lengths, total_length);
+        // Build official ConnectSlide per-segment sub-queues with exact `is_last` & `TotalJudgeQueueLen < 4` rules
+        let seg_count = raw_specs.len();
+        let mut segment_specs: Vec<SlideSegmentSpec> = Vec::with_capacity(seg_count);
+        for (k, (mut areas, bars, const_frac)) in raw_specs.into_iter().enumerate() {
+            let is_end = k + 1 == seg_count;
+            for a in &mut areas {
+                a.is_last = false;
+            }
+            if is_end {
+                if let Some(last_area) = areas.last_mut() {
+                    last_area.is_last = true;
+                }
+            }
+            let seg_start_u = if k == 0 {
+                0.0
+            } else {
+                segment_end_u.get(k - 1).copied().unwrap_or(0.0)
+            };
+            let seg_end_u = segment_end_u.get(k).copied().unwrap_or(1.0);
+            segment_specs.push(SlideSegmentSpec {
+                areas,
+                bars,
+                const_frac,
+                seg_start_u,
+                seg_end_u,
+            });
+        }
+
+        // Official `SlideDrop.UpdateJudgeQueue` rule for chained slides (`K > 1`):
+        // `total_judge_queue_len = sum_{k=0..K-2}(seg[k].len() - 1) + seg[K-1].len()`
+        if seg_count > 1 {
+            let total_judge_queue_len: usize = segment_specs[..seg_count - 1]
+                .iter()
+                .map(|s| s.areas.len().saturating_sub(1))
+                .sum::<usize>()
+                + segment_specs[seg_count - 1].areas.len();
+
+            if total_judge_queue_len < 4 {
+                if segment_specs[0].areas.len() >= 2 {
+                    segment_specs[0].areas[0].no_skip = false;
+                    segment_specs[0].areas[1].no_skip = true;
+                }
+                if segment_specs[seg_count - 1].areas.len() >= 2 {
+                    segment_specs[seg_count - 1].areas[0].no_skip = true;
+                    segment_specs[seg_count - 1].areas[1].no_skip = false;
+                }
+            } else {
+                for spec in &mut segment_specs {
+                    for area in &mut spec.areas {
+                        area.no_skip = false;
+                    }
+                }
+            }
+        }
+
+        // Flatten hit_areas for backward-compatible inspection & checkpoint visualization
+        let mut hit_areas: Vec<SlideHitArea> = Vec::new();
+        for spec in &segment_specs {
+            let span = spec.seg_end_u - spec.seg_start_u;
+            for (z_idx, a) in spec.areas.iter().enumerate() {
+                if z_idx == 0
+                    && !hit_areas.is_empty()
+                    && hit_areas.last().unwrap().sensor_mask == a.sensor_mask
+                {
+                    continue;
+                }
+                hit_areas.push(SlideHitArea {
+                    sensor_mask: a.sensor_mask,
+                    push_u: (spec.seg_start_u + a.push_u * span).clamp(0.0, 1.0),
+                    release_u: (spec.seg_start_u + a.release_u * span).clamp(0.0, 1.0),
+                    no_skip: a.no_skip,
+                    is_last: a.is_last,
+                });
+            }
+        }
+
+        let last_zone_fraction = if wifi_hit_lanes.is_some() {
+            WIFI_SLIDE_CONST
+        } else {
+            segment_specs
+                .last()
+                .map(|s| s.const_frac)
+                .unwrap_or(0.15)
+        };
+
+        let total_bar_weight = if wifi_hit_lanes.is_some() {
+            WIFI_BAR_WEIGHT
+        } else {
+            segment_specs
+                .iter()
+                .map(|s| (s.bars as f32) + 1.0)
+                .sum::<f32>()
+                .max(1.0)
+        };
 
         let checkpoints: Vec<Point2> = hit_areas
             .iter()
@@ -1161,8 +1744,10 @@ impl SlidePath {
             total_length,
             wifi_side_lanes,
             hit_areas,
+            segment_specs,
             wifi_hit_lanes,
             last_zone_fraction,
+            total_bar_weight,
             checkpoints,
             segment_end_u,
         }

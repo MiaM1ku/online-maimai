@@ -101,6 +101,18 @@ export interface JudgeEffect {
   button: number | null;
   has_fireworks: boolean;
   age: number;
+  is_slide?: boolean;
+  slide_angle?: number;
+  is_touch?: boolean;
+}
+
+export interface TouchReserveHint {
+  sensor: number;
+  x: number;
+  y: number;
+  is_each: boolean;
+  is_hold: boolean;
+  count: number;
 }
 
 export interface FrameSnapshot {
@@ -114,6 +126,7 @@ export interface FrameSnapshot {
   notes: RenderNote[];
   effects: JudgeEffect[];
   sounds: SoundEvent[];
+  touch_reserves?: TouchReserveHint[];
 }
 
 export interface DifficultyInfo {

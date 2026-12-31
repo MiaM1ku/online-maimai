@@ -1,5 +1,6 @@
 use crate::geometry::{
-    mirror_button_h, mirror_button_v, SlidePath, SlideSegment, SlideShape, TouchZone,
+    mirror_button_h, mirror_button_v, touch_sensor_neighbors_mask, SlidePath, SlideSegment,
+    SlideShape, TouchZone,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -53,8 +54,21 @@ pub struct ChartNote {
     pub has_fireworks: bool,
     /// Break flag specifically on the slide body (for `*` or `b` after duration)
     pub is_slide_break: bool,
-    /// Local BPM at this note (for star spin speed)
+    /// Local BPM at this note (for fallback star spin speed)
     pub bpm: f64,
+    /// Total bar weight `sum(seg.bars + 1)` (`20.0` for WiFi) attached to Slide head stars
+    /// for official `RotateSpeed = min(9.25711 * total_slide_len / total_dur, 1080) deg/s`.
+    #[serde(default)]
+    pub slide_bar_weight: f32,
+    /// Standalone `$$` fake-rotating star tap (`440 deg/s` vs `$` non-rotating `0 deg/s`)
+    #[serde(default)]
+    pub is_fake_rotate: bool,
+    /// Official `TouchGroup` ID for simultaneous (`<=2ms`) connected `Touch` + `TouchHold` notes (>=2)
+    #[serde(default)]
+    pub touch_group_id: Option<u32>,
+    /// Official `TouchHoldGroup` ID for simultaneous (`<=2ms`) connected `TouchHold` notes (>=2)
+    #[serde(default)]
+    pub touch_hold_group_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +295,9 @@ pub fn parse_simai_chart(
         i = j;
     }
 
+    // Assign official `TouchGroup` & `TouchHoldGroup` IDs via BFS over 33-sensor `TOUCH_GROUPS`
+    assign_touch_groups(&mut notes);
+
     // Compute total chart duration (last note end + 2.5s outro)
     let mut max_time = 5.0f64;
     for n in &notes {
@@ -479,6 +496,10 @@ fn make_tap(
         has_fireworks: false,
         is_slide_break: false,
         bpm,
+        slide_bar_weight: 0.0,
+        is_fake_rotate: false,
+        touch_group_id: None,
+        touch_hold_group_id: None,
     }
 }
 
@@ -540,6 +561,10 @@ fn parse_note_item(
                 has_fireworks,
                 is_slide_break: false,
                 bpm,
+                slide_bar_weight: 0.0,
+                is_fake_rotate: false,
+                touch_group_id: None,
+                touch_hold_group_id: None,
             });
             *next_id += 1;
         } else {
@@ -564,6 +589,10 @@ fn parse_note_item(
                 has_fireworks,
                 is_slide_break: false,
                 bpm,
+                slide_bar_weight: 0.0,
+                is_fake_rotate: false,
+                touch_group_id: None,
+                touch_hold_group_id: None,
             });
             *next_id += 1;
         }
@@ -618,16 +647,23 @@ fn parse_note_item(
             has_fireworks: false,
             is_slide_break: false,
             bpm,
+            slide_bar_weight: 0.0,
+            is_fake_rotate: false,
+            touch_group_id: None,
+            touch_hold_group_id: None,
         });
         *next_id += 1;
         return;
     }
 
-    // Otherwise: standard Tap (with optional b, x, $, @)
+    // Otherwise: standard Tap (with optional b, x, $, $$, @)
     let is_break = rest.contains('b') || rest.contains('B');
     let is_ex = rest.contains('x') || rest.contains('X');
+    let is_fake_rotate = rest.contains("$$");
     let is_star = force_star || rest.contains('$');
-    out.push(make_tap(*next_id, time, start_btn, is_break, is_ex, is_star, bpm));
+    let mut tap = make_tap(*next_id, time, start_btn, is_break, is_ex, is_star, bpm);
+    tap.is_fake_rotate = is_fake_rotate;
+    out.push(tap);
     *next_id += 1;
 }
 
@@ -684,19 +720,30 @@ fn parse_slide_item(
 
     // Multiple slides from the same head are separated by `*`
     let tracks = split_top_level(body_all, '*');
-    let mut parsed_tracks = Vec::new();
+    let mut built_tracks = Vec::new();
     for track in tracks {
         if track.is_empty() {
             continue;
         }
-        if let Some(parsed) = parse_slide_track(start_btn, &track, bpm) {
-            parsed_tracks.push(parsed);
+        if let Some((segments, delay, duration, seg_durations, slide_break, slide_ex)) =
+            parse_slide_track(start_btn, &track, bpm)
+        {
+            let path = SlidePath::build(&segments);
+            built_tracks.push((
+                segments,
+                path,
+                delay,
+                duration,
+                seg_durations,
+                slide_break,
+                slide_ex,
+            ));
         }
     }
 
     // Emit the Star Tap head unless `?` or `!` suppresses it.
-    // Attach the first slide's duration so the approaching Star Tap rotates proportionally
-    // to slide speed (official maimai DX sight-reading cue!).
+    // Attach the first slide's duration & bar weight so the approaching Star Tap rotates at the
+    // exact official `RotateSpeed = min(9.25711 * total_slide_len / total_dur, 1080) deg/s`.
     if !no_head {
         let mut head = make_tap(
             *next_id,
@@ -707,17 +754,17 @@ fn parse_slide_item(
             true,
             bpm,
         );
-        if let Some((_, _, first_dur, _, _, _)) = parsed_tracks.first() {
+        if let Some((_, first_path, _, first_dur, _, _, _)) = built_tracks.first() {
             head.slide_duration = (*first_dur).max(0.05);
+            head.slide_bar_weight = first_path.total_bar_weight;
         }
         out.push(head);
         *next_id += 1;
     }
 
     // Official SDGB_160 rule: multiple `*` slide branches sharing one head are EACH (yellow)!
-    let multi_branch_each = parsed_tracks.len() >= 2;
-    for (segments, delay, duration, seg_durations, slide_break, slide_ex) in parsed_tracks {
-        let path = SlidePath::build(&segments);
+    let multi_branch_each = built_tracks.len() >= 2;
+    for (segments, path, delay, duration, seg_durations, slide_break, slide_ex) in built_tracks {
         out.push(ChartNote {
             id: *next_id,
             kind: NoteKind::Slide,
@@ -739,6 +786,10 @@ fn parse_slide_item(
             has_fireworks: false,
             is_slide_break: slide_break,
             bpm,
+            slide_bar_weight: 0.0,
+            is_fake_rotate: false,
+            touch_group_id: None,
+            touch_hold_group_id: None,
         });
         *next_id += 1;
     }
@@ -947,4 +998,100 @@ fn beat_ratio_to_sec(div_str: &str, count_str: &str, bpm: f64) -> f64 {
     let div = div_str.trim().parse::<f64>().unwrap_or(4.0).max(0.001);
     let count = count_str.trim().parse::<f64>().unwrap_or(1.0).max(0.0);
     (60.0 / bpm.max(1.0)) * (4.0 / div) * count
+}
+
+/// Partitions simultaneous (`<= 2ms`) `Touch` + `TouchHold` notes into BFS connected components
+/// over the official 33-sensor `TOUCH_GROUPS` adjacency graph (`NoteLoader.AllocTouchGroup` /
+/// `AllocTouchHoldGroup`). Components with `>= 2` members receive a shared group ID.
+fn assign_touch_groups(notes: &mut [ChartNote]) {
+    let len = notes.len();
+    let mut next_touch_gid = 0u32;
+    let mut next_hold_gid = 0u32;
+
+    let mut i = 0;
+    while i < len {
+        let mut j = i + 1;
+        while j < len && (notes[j].time - notes[i].time).abs() <= 0.002 {
+            j += 1;
+        }
+
+        // 1. Head `TouchGroup` (both `Touch` and `TouchHold` participate together)
+        let touch_indices: Vec<usize> = (i..j)
+            .filter(|&k| {
+                matches!(notes[k].kind, NoteKind::Touch | NoteKind::TouchHold)
+                    && notes[k].touch_zone.is_some()
+            })
+            .collect();
+        if touch_indices.len() >= 2 {
+            let comps = bfs_sensor_components(&touch_indices, notes);
+            for comp in comps {
+                if comp.len() >= 2 {
+                    let gid = next_touch_gid;
+                    next_touch_gid += 1;
+                    for idx in comp {
+                        notes[idx].touch_group_id = Some(gid);
+                    }
+                }
+            }
+        }
+
+        // 2. Body `TouchHoldGroup` (`TouchHold` only)
+        let hold_indices: Vec<usize> = (i..j)
+            .filter(|&k| notes[k].kind == NoteKind::TouchHold && notes[k].touch_zone.is_some())
+            .collect();
+        if hold_indices.len() >= 2 {
+            let comps = bfs_sensor_components(&hold_indices, notes);
+            for comp in comps {
+                if comp.len() >= 2 {
+                    let hgid = next_hold_gid;
+                    next_hold_gid += 1;
+                    for idx in comp {
+                        notes[idx].touch_hold_group_id = Some(hgid);
+                    }
+                }
+            }
+        }
+
+        i = j;
+    }
+}
+
+fn bfs_sensor_components(indices: &[usize], notes: &[ChartNote]) -> Vec<Vec<usize>> {
+    let m = indices.len();
+    let mut visited = vec![false; m];
+    let mut components = Vec::new();
+    let mut queue = Vec::with_capacity(m);
+
+    for start in 0..m {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.clear();
+        queue.push(start);
+        let mut comp = Vec::new();
+        let mut q_head = 0;
+        while q_head < queue.len() {
+            let cur = queue[q_head];
+            q_head += 1;
+            let cur_note_idx = indices[cur];
+            comp.push(cur_note_idx);
+            let cur_sensor = notes[cur_note_idx].touch_zone.unwrap().sensor;
+            let adj_mask = touch_sensor_neighbors_mask(cur_sensor) | (1u64 << cur_sensor);
+
+            for other in 0..m {
+                if visited[other] {
+                    continue;
+                }
+                let other_sensor = notes[indices[other]].touch_zone.unwrap().sensor;
+                if (adj_mask & (1u64 << other_sensor)) != 0 {
+                    visited[other] = true;
+                    queue.push(other);
+                }
+            }
+        }
+        components.push(comp);
+    }
+
+    components
 }
