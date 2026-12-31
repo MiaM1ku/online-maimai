@@ -52,3 +52,11 @@ npm run build:all
 | `VITE_FOOTER_HTML` | 完全自定义页脚 HTML（设置后覆盖上面 5 项页脚字段） |
 | `VITE_UMAMI_SRC` | Umami 统计脚本地址（可选，与 `VITE_UMAMI_WEBSITE_ID` 配套） |
 | `VITE_UMAMI_WEBSITE_ID` | Umami 站点 ID（可选，配置后自动注入并上报游玩/结算/导入事件） |
+
+## 许可证
+
+Copyright (C) MiaM1ku
+
+本项目以 [GNU AGPL-3.0](LICENSE) 授权。使用、修改和分发时请保留原作者署名与来源；修改后分发，或架设为网络服务供他人使用时，须以同样的许可证公开完整源码。
+
+以上只覆盖本仓库的代码。maimai / 舞萌 DX 的名称、乐曲、谱面与图像归各自权利人所有，不在授权范围内。
